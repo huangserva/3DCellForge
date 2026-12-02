@@ -24,7 +24,7 @@ Open the demo video: [Demo MP4](docs/demo/3DCellForge-demo-2026-05-10.mp4)
 - Saved Assets stays collapsed by default, while the active generated/imported asset stays pinned and clickable.
 - Generated/imported models are restored after refresh through IndexedDB, with localStorage as a compact fallback.
 - Generic part detail drawer, asset references, comparison panel, notes, gallery actions, logs, saved projects, and a compact generation queue.
-- Hyper3D, Tripo, Fal.ai, Hunyuan3D, JS Depth, and Local GLB generation/import modes.
+- Hyper3D, Tripo, Fal.ai, Meshy, Hunyuan3D, JS Depth, and Local GLB generation/import modes.
 - Cached demo GLB models for offline-friendly screenshots and demos.
 - Auxiliary Khronos glTF reference models for GLB loader and PBR material checks.
 - API key stays server-side in `.env.local`; it is never exposed to the frontend bundle.
@@ -39,6 +39,7 @@ Open the demo video: [Demo MP4](docs/demo/3DCellForge-demo-2026-05-10.mp4)
 - Framer Motion
 - Tripo API optional backend
 - Fal.ai optional backend
+- Meshy API optional backend
 - Hunyuan3D local API optional backend
 
 ## Quick Start
@@ -88,6 +89,7 @@ Then set:
 ```bash
 TRIPO_API_KEY=your_tripo_key
 FAL_API_KEY=your_fal_key
+MESHY_API_KEY=your_meshy_key
 RODIN_API_KEY=your_rodin_api_key
 OPENAI_API_KEY=your_openai_key
 API_HOST=127.0.0.1
@@ -109,6 +111,7 @@ The 3D generation backend supports these provider paths:
 Hyper3D  Hyper3D Rodin cloud generation only (default)
 Tripo    Tripo cloud generation only
 Fal      Fal.ai queue generation; model is selected in Settings
+Meshy    Meshy cloud generation only
 Auto     Hyper3D first, then Tripo, Fal, Hunyuan, and JS Depth backup
 Hunyuan  Local Hunyuan3D generation only
 ```
@@ -119,6 +122,7 @@ The upload panel exposes the full generation mode choice before picking a file:
 Hyper3D     Hyper3D Rodin GLB generation
 Tripo       Tripo cloud GLB generation
 Fal         Fal.ai queue GLB generation
+Meshy       Meshy cloud GLB generation with PBR textures
 Hunyuan     Local Hunyuan3D GLB generation
 JS Depth    Browser-side image relief with layered PNG fallback
 Auto        Hyper3D, Tripo, Fal, Hunyuan, then JS Depth fallback
@@ -127,6 +131,7 @@ Local GLB   Import an existing .glb or self-contained .gltf
 
 Tripo uploads use the current STS object-storage flow (`/upload/sts/token`) before creating an `image_to_model` task.
 Fal uploads use the official `@fal-ai/client` storage and queue APIs. Supported Fal models are Hunyuan3D v2, TRELLIS, TripoSR, Tripo3D v2.5, and Hyper3D Rodin. Pick the active Fal model in `Settings`.
+Meshy uploads send the reference image as a data URI to `/openapi/v1/image-to-3d`, poll the task, and cache the returned GLB. `MESHY_AI_MODEL` picks the model (`latest` by default; `meshy-6-lite` is the cheapest), and `MESHY_ENABLE_PBR=false` turns off PBR maps. Meshy is not part of the `Auto` chain, so it only spends credits when selected.
 Rodin uploads use Hyper3D's multipart `/rodin` task API, then poll `/status` and cache the GLB returned by `/download`.
 Generated GLBs are cached by the Node backend under `.generated-models/`, so later views use the local copy instead of temporary provider URLs.
 The frontend model library is saved in IndexedDB, so successful generated/imported model records survive page refreshes.

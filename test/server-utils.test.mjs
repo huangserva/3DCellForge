@@ -4,6 +4,7 @@ import { assertLocalDiagnosticsRequest, parseDataUrl, sanitizeFileName } from '.
 import { getModelExtension, shouldAttachTripoAuth, validateModelBuffer } from '../server/model-store.mjs'
 import { findFirstValue, findModelUrl, isSuccessStatus } from '../server/object-utils.mjs'
 import { buildFalInput, decodeFalTaskId, encodeFalTaskId, findFalModelFile, normalizeFalModelId, normalizeFalStatus } from '../server/providers/fal.mjs'
+import { buildMeshyImageTaskBody, findMeshyModelUrl, normalizeMeshyStatus } from '../server/providers/meshy.mjs'
 import { decodeRodinTaskId, encodeRodinTaskId, findRodinDownloadItem, normalizeRodinStatus } from '../server/providers/rodin.mjs'
 import { extractJsonObject, normalizeVisionInsight } from '../server/providers/vision.mjs'
 import { compactCustomCellsForStorage, persistCustomCells } from '../src/domain/cellPersistence.js'
@@ -243,5 +244,32 @@ describe('server utility functions', () => {
     } finally {
       delete global.window
     }
+  })
+
+  it('builds Meshy image-to-3D requests from uploaded data URLs', () => {
+    const imageDataUrl = `data:image/png;base64,${Buffer.alloc(1024).toString('base64')}`
+    const body = buildMeshyImageTaskBody({ imageDataUrl })
+
+    assert.equal(body.image_url, imageDataUrl)
+    assert.equal(body.ai_model, 'latest')
+    assert.equal(body.should_texture, true)
+    assert.equal(body.enable_pbr, true)
+    assert.deepEqual(body.target_formats, ['glb'])
+    assert.equal(buildMeshyImageTaskBody({ imageDataUrl, aiModel: 'meshy-6-lite' }).ai_model, 'meshy-6-lite')
+    assert.throws(() => buildMeshyImageTaskBody({ imageDataUrl: 'data:text/plain;base64,abc' }), /Only PNG, JPEG, or WebP/)
+  })
+
+  it('normalizes Meshy task statuses and model URLs', () => {
+    assert.equal(normalizeMeshyStatus('PENDING'), 'queued')
+    assert.equal(normalizeMeshyStatus('IN_PROGRESS'), 'running')
+    assert.equal(normalizeMeshyStatus('SUCCEEDED'), 'success')
+    assert.equal(normalizeMeshyStatus('FAILED'), 'failed')
+    assert.equal(normalizeMeshyStatus('CANCELED'), 'canceled')
+    assert.equal(normalizeMeshyStatus(undefined), 'running')
+
+    assert.equal(findMeshyModelUrl({ model_urls: { glb: 'https://assets.meshy.ai/task/model.glb?Expires=1' } }), 'https://assets.meshy.ai/task/model.glb?Expires=1')
+    assert.equal(findMeshyModelUrl({ model_urls: { glb: 'http://assets.meshy.ai/model.glb' } }), '')
+    assert.equal(findMeshyModelUrl({ model_urls: { fbx: 'https://assets.meshy.ai/model.fbx' } }), '')
+    assert.equal(findMeshyModelUrl(null), '')
   })
 })

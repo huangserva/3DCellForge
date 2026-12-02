@@ -1033,7 +1033,13 @@ function App() {
       return
     }
 
-    const providers = apiHealth?.providers?.fal?.configured ? ['rodin', 'tripo', 'fal', 'cinematic'] : ['rodin', 'tripo', 'cinematic']
+    const providers = [
+      'rodin',
+      'tripo',
+      ...(apiHealth?.providers?.fal?.configured ? ['fal'] : []),
+      ...(apiHealth?.providers?.meshy?.configured ? ['meshy'] : []),
+      'cinematic',
+    ]
     const comparisonCells = providers.map((provider) => createCustomCell(`${sourceCell.name} ${getProviderLabel(provider)} compare.png`, sourceCell.imageUrl, {
       provider,
       requestedProvider: provider,
