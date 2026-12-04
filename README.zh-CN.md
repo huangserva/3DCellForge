@@ -132,7 +132,7 @@ Local GLB   导入已有 .glb 或自包含 .gltf
 
 Tripo 上传使用当前 STS 对象存储流程，然后创建 `image_to_model` 任务。生成后的 GLB 会被 Node 后端缓存到 `.generated-models/`，后续展示优先使用本地副本。
 Fal 上传使用官方 `@fal-ai/client` 的 storage 和 queue API。当前支持 Hunyuan3D v2、TRELLIS、TripoSR、Tripo3D v2.5 和 Hyper3D Rodin，具体 Fal 模型在 `Settings` 里选择。
-Meshy 上传把参考图以 data URI 发给 `/openapi/v1/image-to-3d`，轮询任务后缓存返回的 GLB。`MESHY_AI_MODEL` 选择模型（默认 `latest`，最便宜的是 `meshy-6-lite`），`MESHY_ENABLE_PBR=false` 关闭 PBR 贴图。Meshy 不在 `Auto` 降级链里，只有手动选择时才会消耗积分。
+Meshy 上传把参考图以 data URI 发给 Meshy API v2（`/openapi/v2/image-to-3d`），在 `/openapi/v2/tasks/{id}` 轮询任务后缓存返回的 GLB。`MESHY_AI_MODEL` 选择几何模型（默认 `latest`，目前是 Meshy 7.1；网格最便宜的是 `meshy-6-lite`），`MESHY_TEXTURE_MODEL` 选择贴图模型（默认 `meshy-7`，也可用 `meshy-6-lite`；`meshy-n1` 不生成 PBR 贴图，要配 `MESHY_ENABLE_PBR=false`），`MESHY_ENABLE_PBR=false` 关闭 PBR 贴图。Meshy 不在 `Auto` 降级链里，只有手动选择时才会消耗积分。
 Rodin 上传使用 Hyper3D 的 multipart `/rodin` 任务接口，然后轮询 `/status` 并通过 `/download` 下载和缓存 GLB。
 前端模型库会保存到 IndexedDB，所以生成或导入成功的模型记录刷新后仍会恢复。
 

@@ -20,6 +20,7 @@ export const RODIN_MATERIAL = process.env.RODIN_MATERIAL || 'PBR'
 export const MESHY_API_KEY = process.env.MESHY_API_KEY
 export const MESHY_API_BASE = process.env.MESHY_API_BASE || 'https://api.meshy.ai'
 export const MESHY_AI_MODEL = process.env.MESHY_AI_MODEL || 'latest'
+export const MESHY_TEXTURE_MODEL = process.env.MESHY_TEXTURE_MODEL || 'meshy-7'
 export const MESHY_ENABLE_PBR = process.env.MESHY_ENABLE_PBR !== 'false'
 export const HUNYUAN_API_BASE = process.env.HUNYUAN_API_BASE || 'http://127.0.0.1:8081'
 export const HUNYUAN_CREATE_PATH = process.env.HUNYUAN_CREATE_PATH || '/send'

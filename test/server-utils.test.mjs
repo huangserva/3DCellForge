@@ -4,7 +4,7 @@ import { assertLocalDiagnosticsRequest, parseDataUrl, sanitizeFileName } from '.
 import { getModelExtension, shouldAttachTripoAuth, validateModelBuffer } from '../server/model-store.mjs'
 import { findFirstValue, findModelUrl, isSuccessStatus } from '../server/object-utils.mjs'
 import { buildFalInput, decodeFalTaskId, encodeFalTaskId, findFalModelFile, normalizeFalModelId, normalizeFalStatus } from '../server/providers/fal.mjs'
-import { buildMeshyImageTaskBody, findMeshyModelUrl, normalizeMeshyStatus } from '../server/providers/meshy.mjs'
+import { buildMeshyImageTaskBody, findMeshyModelUrl, meshyErrorMessage, normalizeMeshyStatus } from '../server/providers/meshy.mjs'
 import { decodeRodinTaskId, encodeRodinTaskId, findRodinDownloadItem, normalizeRodinStatus } from '../server/providers/rodin.mjs'
 import { extractJsonObject, normalizeVisionInsight } from '../server/providers/vision.mjs'
 import { compactCustomCellsForStorage, persistCustomCells } from '../src/domain/cellPersistence.js'
@@ -253,9 +253,11 @@ describe('server utility functions', () => {
     assert.equal(body.image_url, imageDataUrl)
     assert.equal(body.ai_model, 'latest')
     assert.equal(body.should_texture, true)
+    assert.equal(body.texture_model, 'meshy-7')
     assert.equal(body.enable_pbr, true)
     assert.deepEqual(body.target_formats, ['glb'])
     assert.equal(buildMeshyImageTaskBody({ imageDataUrl, aiModel: 'meshy-6-lite' }).ai_model, 'meshy-6-lite')
+    assert.equal(buildMeshyImageTaskBody({ imageDataUrl, textureModel: 'meshy-6-lite' }).texture_model, 'meshy-6-lite')
     assert.throws(() => buildMeshyImageTaskBody({ imageDataUrl: 'data:text/plain;base64,abc' }), /Only PNG, JPEG, or WebP/)
   })
 
@@ -267,9 +269,28 @@ describe('server utility functions', () => {
     assert.equal(normalizeMeshyStatus('CANCELED'), 'canceled')
     assert.equal(normalizeMeshyStatus(undefined), 'running')
 
-    assert.equal(findMeshyModelUrl({ model_urls: { glb: 'https://assets.meshy.ai/task/model.glb?Expires=1' } }), 'https://assets.meshy.ai/task/model.glb?Expires=1')
-    assert.equal(findMeshyModelUrl({ model_urls: { glb: 'http://assets.meshy.ai/model.glb' } }), '')
-    assert.equal(findMeshyModelUrl({ model_urls: { fbx: 'https://assets.meshy.ai/model.fbx' } }), '')
+    // v2 tasks keep their results under `output`.
+    assert.equal(findMeshyModelUrl({ output: { model_urls: { glb: 'https://assets.meshy.ai/task/model.glb?Expires=1' } } }), 'https://assets.meshy.ai/task/model.glb?Expires=1')
+    assert.equal(findMeshyModelUrl({ output: { model_urls: { glb: 'http://assets.meshy.ai/model.glb' } } }), '')
+    assert.equal(findMeshyModelUrl({ output: { model_urls: { fbx: 'https://assets.meshy.ai/model.fbx' } } }), '')
+    assert.equal(findMeshyModelUrl({ output: null }), '')
     assert.equal(findMeshyModelUrl(null), '')
+  })
+
+  it('explains Meshy v2 request errors by their code', () => {
+    const queued = meshyErrorMessage(429, { code: 'pending_task_limit_reached', message: 'Too many pending tasks' })
+    assert.match(queued, /pending_task_limit_reached: Too many pending tasks/)
+    assert.match(queued, /wait for one to finish/)
+    assert.match(meshyErrorMessage(429, { code: 'rate_limit_exceeded', message: 'slow down' }), /retry/)
+
+    assert.match(meshyErrorMessage(403, { code: 'moderation_blocked_nsfw', message: 'blocked' }), /content moderation/)
+    const ip = meshyErrorMessage(403, { code: 'ip_not_authorized', message: '1.2.3.4' })
+    assert.match(ip, /IP allowlist/)
+    assert.doesNotMatch(ip, /moderation/)
+    assert.doesNotMatch(meshyErrorMessage(403, { code: 'access_denied', message: 'no' }), /moderation/)
+
+    assert.match(meshyErrorMessage(401, { code: 'api_key_invalid', message: 'Invalid API key' }), /Invalid API key/)
+    assert.match(meshyErrorMessage(402, { code: 'insufficient_credits', message: 'Not enough credits' }), /Not enough credits/)
+    assert.equal(meshyErrorMessage(500, {}), 'Meshy request failed with 500.')
   })
 })

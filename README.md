@@ -131,7 +131,7 @@ Local GLB   Import an existing .glb or self-contained .gltf
 
 Tripo uploads use the current STS object-storage flow (`/upload/sts/token`) before creating an `image_to_model` task.
 Fal uploads use the official `@fal-ai/client` storage and queue APIs. Supported Fal models are Hunyuan3D v2, TRELLIS, TripoSR, Tripo3D v2.5, and Hyper3D Rodin. Pick the active Fal model in `Settings`.
-Meshy uploads send the reference image as a data URI to `/openapi/v1/image-to-3d`, poll the task, and cache the returned GLB. `MESHY_AI_MODEL` picks the model (`latest` by default; `meshy-6-lite` is the cheapest), and `MESHY_ENABLE_PBR=false` turns off PBR maps. Meshy is not part of the `Auto` chain, so it only spends credits when selected.
+Meshy uploads send the reference image as a data URI to Meshy API v2 (`/openapi/v2/image-to-3d`), poll the task on `/openapi/v2/tasks/{id}`, and cache the returned GLB. `MESHY_AI_MODEL` picks the geometry model (`latest`, currently Meshy 7.1, by default; `meshy-6-lite` is the cheapest mesh), `MESHY_TEXTURE_MODEL` picks the texture model (`meshy-7` by default, or `meshy-6-lite`; `meshy-n1` makes no PBR maps, so pair it with `MESHY_ENABLE_PBR=false`), and `MESHY_ENABLE_PBR=false` turns off PBR maps. Meshy is not part of the `Auto` chain, so it only spends credits when selected.
 Rodin uploads use Hyper3D's multipart `/rodin` task API, then poll `/status` and cache the GLB returned by `/download`.
 Generated GLBs are cached by the Node backend under `.generated-models/`, so later views use the local copy instead of temporary provider URLs.
 The frontend model library is saved in IndexedDB, so successful generated/imported model records survive page refreshes.
