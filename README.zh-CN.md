@@ -4,7 +4,7 @@
 
 AI 驱动的交互式 3D 模型生成、检查和演示工作台。
 
-3D Model Studio 是一个 React + Three.js 原型，用于把上传图片或 GLB 文件变成可交互的 3D 模型工作区。它支持 WebGL 拖拽旋转、滚轮缩放、左侧模型库 / 中央 3D 舞台 / 右侧工具区、截图、GLB 导出、历史上传默认收起、Demo 演示模式、生成队列，以及通过 Hyper3D / Tripo / Fal.ai / Hunyuan3D / JS Depth / 本地模型导入生成或加载 3D 模型。
+3D Model Studio 是一个 React + Three.js 原型，用于把上传图片或 GLB 文件变成可交互的 3D 模型工作区。它支持 WebGL 拖拽旋转、滚轮缩放、左侧模型库 / 中央 3D 舞台 / 右侧工具区、截图、GLB 导出、历史上传默认收起、Demo 演示模式、生成队列，以及通过 Hyper3D / Tripo / Fal.ai / Meshy / Hunyuan3D / JS Depth / 本地模型导入生成或加载 3D 模型。
 
 ## 演示视频
 
@@ -25,7 +25,7 @@ AI 驱动的交互式 3D 模型生成、检查和演示工作台。
 - 生成 / 导入成功的模型会写入 IndexedDB，刷新页面后会自动恢复；localStorage 只做轻量兜底。
 - 自定义上传记录支持删除，并同步清理相关本地数据。
 - 通用部件详情抽屉、素材参考、对比面板、模型笔记、图库操作、日志、项目保存和生成队列。
-- 支持 Hyper3D、Tripo、Fal.ai、Hunyuan3D、JS Depth 和 Local GLB 多种模式。
+- 支持 Hyper3D、Tripo、Fal.ai、Meshy、Hunyuan3D、JS Depth 和 Local GLB 多种模式。
 - 生成后的 GLB 会缓存到本地，方便后续演示和截图。
 - 内置 Khronos glTF 辅助参考模型，用于检查 GLB 加载和 PBR 材质表现。
 - API Key 只放在服务端 `.env.local`，不会暴露到前端包里。
@@ -40,6 +40,7 @@ AI 驱动的交互式 3D 模型生成、检查和演示工作台。
 - Framer Motion
 - Tripo API 可选后端
 - Fal.ai 可选后端
+- Meshy API 可选后端
 - Hunyuan3D 本地 API 可选后端
 
 ## 快速开始
@@ -89,6 +90,7 @@ cp .env.example .env.local
 ```bash
 TRIPO_API_KEY=your_tripo_key
 FAL_API_KEY=your_fal_key
+MESHY_API_KEY=your_meshy_key
 RODIN_API_KEY=your_rodin_api_key
 OPENAI_API_KEY=your_openai_key
 API_HOST=127.0.0.1
@@ -110,6 +112,7 @@ HUNYUAN_STATUS_PATH=/status
 Hyper3D  只走 Hyper3D Rodin 云端生成，默认模式
 Tripo    只走 Tripo 云端生成
 Fal      只走 Fal.ai 队列生成，具体模型在 Settings 里选择
+Meshy    只走 Meshy 云端生成
 Auto     先 Hyper3D，再 Tripo、Fal、Hunyuan，最后 JS Depth 兜底
 Hunyuan  只走本地 Hunyuan3D
 ```
@@ -120,6 +123,7 @@ Hunyuan  只走本地 Hunyuan3D
 Hyper3D     Hyper3D Rodin GLB 生成
 Tripo       Tripo 云端 GLB 生成
 Fal         Fal.ai 队列 GLB 生成
+Meshy       Meshy 云端 GLB 生成，带 PBR 贴图
 Hunyuan     本地 Hunyuan3D GLB 生成
 JS Depth    浏览器侧图片深度浮雕，WebGL 不可用时降级到透明 PNG 分层
 Auto        Hyper3D -> Tripo -> Fal -> Hunyuan -> JS Depth 依次降级
@@ -128,6 +132,7 @@ Local GLB   导入已有 .glb 或自包含 .gltf
 
 Tripo 上传使用当前 STS 对象存储流程，然后创建 `image_to_model` 任务。生成后的 GLB 会被 Node 后端缓存到 `.generated-models/`，后续展示优先使用本地副本。
 Fal 上传使用官方 `@fal-ai/client` 的 storage 和 queue API。当前支持 Hunyuan3D v2、TRELLIS、TripoSR、Tripo3D v2.5 和 Hyper3D Rodin，具体 Fal 模型在 `Settings` 里选择。
+Meshy 上传把参考图以 data URI 发给 Meshy API v2（`/openapi/v2/image-to-3d`），在 `/openapi/v2/tasks/{id}` 轮询任务后缓存返回的 GLB。`MESHY_AI_MODEL` 选择几何模型（默认 `latest`，目前是 Meshy 7.1；网格最便宜的是 `meshy-6-lite`），`MESHY_TEXTURE_MODEL` 选择贴图模型（默认 `meshy-7`，也可用 `meshy-6-lite`；`meshy-n1` 不生成 PBR 贴图，要配 `MESHY_ENABLE_PBR=false`），`MESHY_ENABLE_PBR=false` 关闭 PBR 贴图。Meshy 不在 `Auto` 降级链里，只有手动选择时才会消耗积分。
 Rodin 上传使用 Hyper3D 的 multipart `/rodin` 任务接口，然后轮询 `/status` 并通过 `/download` 下载和缓存 GLB。
 前端模型库会保存到 IndexedDB，所以生成或导入成功的模型记录刷新后仍会恢复。
 
