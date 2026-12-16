@@ -1,35 +1,64 @@
 import { apiUrl, getProviderLabel } from '../services/modelApi.js'
 
-const MODEL_METRIC_CACHE = new Map()
+const MODEL_BYTES_CACHE = new Map()
+const MODEL_METRICS_CACHE = new Map()
 
-export async function inspectModelUrl(modelUrl) {
-  if (!modelUrl) return null
-  if (MODEL_METRIC_CACHE.has(modelUrl)) return MODEL_METRIC_CACHE.get(modelUrl)
-
-  const promise = inspectModelUrlUncached(modelUrl)
-  MODEL_METRIC_CACHE.set(modelUrl, promise)
-  return promise
+export function registerModelFileBytes(modelUrl, fileBytes) {
+  if (!modelUrl || !Number.isFinite(Number(fileBytes)) || Number(fileBytes) <= 0) return
+  MODEL_BYTES_CACHE.set(modelUrl, Number(fileBytes))
+  MODEL_BYTES_CACHE.set(apiUrl(modelUrl), Number(fileBytes))
 }
 
-async function inspectModelUrlUncached(modelUrl) {
-  const resolvedUrl = apiUrl(modelUrl)
-  const response = await fetch(resolvedUrl)
-  if (!response.ok) {
-    throw new Error(`Model metrics unavailable (${response.status})`)
+export function getKnownModelFileBytes(modelUrl) {
+  if (!modelUrl) return 0
+  const cached = MODEL_BYTES_CACHE.get(modelUrl) || MODEL_BYTES_CACHE.get(apiUrl(modelUrl))
+  if (Number.isFinite(cached) && cached > 0) return cached
+
+  if (typeof performance !== 'undefined' && typeof performance.getEntriesByType === 'function') {
+    const resolved = apiUrl(modelUrl)
+    const entries = performance.getEntriesByType('resource') || []
+    for (let index = entries.length - 1; index >= 0; index -= 1) {
+      const entry = entries[index]
+      if (!entry?.name) continue
+      if (entry.name === resolved || entry.name.endsWith(modelUrl) || entry.name.endsWith(resolved)) {
+        const size = entry.decodedBodySize || entry.encodedBodySize || entry.transferSize || 0
+        if (size > 0) {
+          registerModelFileBytes(modelUrl, size)
+          return size
+        }
+      }
+    }
   }
 
-  const headerSize = Number(response.headers.get('content-length'))
-  const buffer = await response.arrayBuffer()
-  const { GLTFLoader } = await import('three/examples/jsm/loaders/GLTFLoader.js')
-  const loader = new GLTFLoader()
-  const gltf = await new Promise((resolve, reject) => {
-    loader.parse(buffer, '', resolve, reject)
-  })
-
-  return extractSceneMetrics(gltf.scene, Number.isFinite(headerSize) && headerSize > 0 ? headerSize : buffer.byteLength)
+  return 0
 }
 
-function extractSceneMetrics(scene, fileBytes = 0) {
+export function cacheModelSceneMetrics(modelUrl, metrics) {
+  if (!modelUrl || !metrics) return metrics
+  MODEL_METRICS_CACHE.set(modelUrl, metrics)
+  MODEL_METRICS_CACHE.set(apiUrl(modelUrl), metrics)
+  if (metrics.fileBytes > 0) registerModelFileBytes(modelUrl, metrics.fileBytes)
+  return metrics
+}
+
+export function getCachedModelSceneMetrics(modelUrl) {
+  if (!modelUrl) return null
+  return MODEL_METRICS_CACHE.get(modelUrl) || MODEL_METRICS_CACHE.get(apiUrl(modelUrl)) || null
+}
+
+export function extractSceneMetrics(scene, fileBytes = 0) {
+  if (!scene || typeof scene.traverse !== 'function') {
+    return {
+      fileBytes: Number(fileBytes) || 0,
+      nodeCount: 0,
+      meshCount: 0,
+      materialCount: 0,
+      textureCount: 0,
+      triangleCount: 0,
+      inspectedAt: new Date().toISOString(),
+    }
+  }
+
   let nodeCount = 0
   let meshCount = 0
   let triangleCount = 0
@@ -56,7 +85,7 @@ function extractSceneMetrics(scene, fileBytes = 0) {
   })
 
   return {
-    fileBytes,
+    fileBytes: Number(fileBytes) || 0,
     nodeCount,
     meshCount,
     materialCount: materials.size,
@@ -76,7 +105,9 @@ export function getModelQuality(cell, metrics, generationHistory = []) {
   const failed = status === 'failed'
   const loadingMetrics = hasGlb && !metrics
   const metricError = metrics?.error || ''
-  const score = calculateScore({ cell, generation, metrics, durationMs, failed, hasGlb })
+  const fileBytes = metrics?.fileBytes || generation.fileBytes || getKnownModelFileBytes(generation.modelUrl) || 0
+  const effectiveMetrics = metrics ? { ...metrics, fileBytes } : null
+  const score = calculateScore({ cell, generation, metrics: effectiveMetrics, durationMs, failed, hasGlb })
 
   return {
     score,
@@ -87,7 +118,7 @@ export function getModelQuality(cell, metrics, generationHistory = []) {
     durationMs,
     loadingMetrics,
     metricError,
-    fileBytes: metrics?.fileBytes || 0,
+    fileBytes,
     nodeCount: metrics?.nodeCount || 0,
     meshCount: metrics?.meshCount || 0,
     materialCount: metrics?.materialCount || 0,
@@ -117,6 +148,7 @@ function calculateScore({ cell, generation, metrics, durationMs, failed, hasGlb 
   else if (metrics?.meshCount >= 2) score += 4
 
   if (metrics?.fileBytes >= 2_000_000) score += 5
+  else if (metrics?.fileBytes >= 500_000) score += 4
   if (Number.isFinite(durationMs) && durationMs > 0 && durationMs < 180_000) score += 4
 
   return Math.max(0, Math.min(98, Math.round(score)))

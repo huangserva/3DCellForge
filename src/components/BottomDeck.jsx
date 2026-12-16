@@ -4,6 +4,7 @@ import { Box, Image, Upload } from 'lucide-react'
 import { GENERATION_MODE_OPTIONS } from '../config/appConfig.js'
 import { MICROSCOPE_IMAGES } from '../domain/cellData.js'
 import { getCell } from '../domain/cellCatalog.js'
+import { t } from '../i18n/messages.js'
 import { CellThumb } from './CellThumb.jsx'
 
 export function BottomDeck({
@@ -12,6 +13,7 @@ export function BottomDeck({
   setSelectedMicroscope,
   uploadedImage,
   generationMode,
+  language = 'en',
   onGenerationModeChange,
   compareCell,
   customCells,
@@ -35,11 +37,11 @@ export function BottomDeck({
     <section className="bottom-deck">
       <div className="panel media-panel">
         <header className="panel-title">
-          <span>Asset Source</span>
+          <span>{t(language, 'assetSource')}</span>
           <small>{latestUploadCell ? 5 : 4}</small>
         </header>
         <div className="generation-mode-row">
-          <span>Provider</span>
+          <span>{t(language, 'provider')}</span>
           <div className="generation-mode-pills">
             {GENERATION_MODE_OPTIONS.map((mode) => (
               <button
@@ -83,7 +85,7 @@ export function BottomDeck({
               </button>
               <button type="button" className="add-image upload-new" onClick={() => fileInputRef.current?.click()} title="Upload a new image or GLB">
                 <Upload size={16} />
-                New Upload
+                {t(language, 'newUpload')}
               </button>
             </>
           ) : (
@@ -93,7 +95,7 @@ export function BottomDeck({
               onClick={() => fileInputRef.current?.click()}
             >
               <Upload size={16} />
-              Add Image / GLB
+              {t(language, 'addImageGlb')}
             </button>
           )}
           <input
@@ -113,7 +115,7 @@ export function BottomDeck({
 
       <div className="panel compare-panel">
         <header className="panel-title">
-          <span>Compare Models</span>
+          <span>{t(language, 'compareModels')}</span>
           <small>2</small>
         </header>
         <button type="button" className="compare-box" onClick={() => onCompare(compareTarget.id)}>
@@ -130,7 +132,6 @@ export function BottomDeck({
           </div>
         </button>
       </div>
-
     </section>
   )
 }

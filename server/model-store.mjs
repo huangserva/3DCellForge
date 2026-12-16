@@ -1,18 +1,90 @@
+import { randomUUID } from 'node:crypto'
 import { createWriteStream } from 'node:fs'
-import { access, mkdir, readFile, rename, rm, writeFile } from 'node:fs/promises'
+import { access, mkdir, readFile, rename, rm, stat, writeFile } from 'node:fs/promises'
 import path from 'node:path'
 import { Readable } from 'node:stream'
 import { pipeline } from 'node:stream/promises'
 import { fetch as undiciFetch } from 'undici'
-import { LOCAL_MODEL_DIR, MODEL_UPLOAD_LIMIT, OUTBOUND_PROXY_AGENT, TRIPO_API_BASE, TRIPO_API_KEY } from './config.mjs'
+import {
+  GLB_MAX_TEXTURE_SIZE,
+  GLB_OPTIMIZE_ENABLED,
+  LOCAL_MODEL_DIR,
+  MODEL_UPLOAD_LIMIT,
+  OUTBOUND_PROXY_AGENT,
+  TRIPO_API_BASE,
+  TRIPO_API_KEY,
+} from './config.mjs'
+import { optimizeGlbBuffer } from './glb-optimizer.mjs'
 import { readRawBody, sanitizeFileName } from './http-utils.mjs'
 
-export async function saveLocalModel(taskId, modelData, ext = 'glb') {
-  const buffer = Buffer.isBuffer(modelData) ? modelData : parseModelBase64(modelData)
-  validateModelBuffer(buffer, ext)
+export async function saveLocalModel(taskId, modelData, ext = 'glb', options = {}) {
+  const rawBuffer = Buffer.isBuffer(modelData) ? modelData : parseModelBase64(modelData)
+  validateModelBuffer(rawBuffer, ext)
 
-  await mkdir(LOCAL_MODEL_DIR, { recursive: true })
-  await writeFile(localModelPath(taskId, ext), buffer)
+  let finalBuffer = rawBuffer
+  let optimization = {
+    optimized: false,
+    fallback: false,
+    reason: '',
+    originalBytes: rawBuffer.length,
+    optimizedBytes: rawBuffer.length,
+    savedBytes: 0,
+    reductionRatio: 0,
+  }
+
+  const shouldOptimize = ext === 'glb' && (options.optimize ?? GLB_OPTIMIZE_ENABLED)
+  if (shouldOptimize) {
+    const optimizerFn = options.optimizer || optimizeGlbBuffer
+    try {
+      const result = await optimizerFn(rawBuffer, {
+        enabled: true,
+        maxTextureSize: options.maxTextureSize || GLB_MAX_TEXTURE_SIZE,
+      })
+      if (result?.buffer && Buffer.isBuffer(result.buffer)) {
+        validateModelBuffer(result.buffer, 'glb')
+        finalBuffer = result.buffer
+      }
+      optimization = {
+        optimized: Boolean(result?.optimized),
+        fallback: Boolean(result?.fallback),
+        reason: result?.reason || '',
+        originalBytes: result?.originalBytes ?? rawBuffer.length,
+        optimizedBytes: finalBuffer.length,
+        savedBytes: Math.max(0, rawBuffer.length - finalBuffer.length),
+        reductionRatio: rawBuffer.length > 0 ? Number(((rawBuffer.length - finalBuffer.length) / rawBuffer.length).toFixed(4)) : 0,
+      }
+    } catch (error) {
+      finalBuffer = rawBuffer
+      optimization = {
+        optimized: false,
+        fallback: true,
+        reason: error instanceof Error ? error.message : 'GLB optimizer threw; kept original.',
+        originalBytes: rawBuffer.length,
+        optimizedBytes: rawBuffer.length,
+        savedBytes: 0,
+        reductionRatio: 0,
+      }
+    }
+  }
+
+  const targetDir = options.modelDir || LOCAL_MODEL_DIR
+  await mkdir(targetDir, { recursive: true })
+  const targetPath = path.join(targetDir, `${sanitizeModelId(taskId)}.${ext}`)
+  const tempPath = `${targetPath}.${Date.now()}.${randomUUID()}.tmp`
+  try {
+    await writeFile(tempPath, finalBuffer)
+    await rename(tempPath, targetPath)
+  } catch (error) {
+    await rm(tempPath, { force: true }).catch(() => {})
+    throw error
+  }
+
+  return {
+    filePath: targetPath,
+    fileBytes: finalBuffer.length,
+    modelUrl: localModelUrl(taskId, ext),
+    optimization,
+  }
 }
 
 export async function hasLocalModel(taskId, ext = 'glb') {
@@ -21,6 +93,15 @@ export async function hasLocalModel(taskId, ext = 'glb') {
     return true
   } catch {
     return false
+  }
+}
+
+export async function getLocalModelBytes(taskId, ext = 'glb') {
+  try {
+    const info = await stat(localModelPath(taskId, ext))
+    return info.size || 0
+  } catch {
+    return 0
   }
 }
 
@@ -39,6 +120,7 @@ export async function serveLocalModel(url, response) {
   const buffer = await readFile(localModelPath(modelId, ext))
   response.writeHead(200, {
     'Content-Type': ext === 'gltf' ? 'model/gltf+json' : 'model/gltf-binary',
+    'Content-Length': String(buffer.length),
     'Cache-Control': 'private, max-age=3600',
   })
   response.end(buffer)
@@ -52,16 +134,18 @@ export async function importLocalModel(request, url) {
 
   const baseName = fileName.replace(/\.(?:glb|gltf)$/i, '') || 'local-model'
   const modelId = `local-${Date.now()}-${baseName}`
-  await saveLocalModel(modelId, buffer, ext)
+  const saved = await saveLocalModel(modelId, buffer, ext)
 
   return {
     provider: 'local',
     taskId: sanitizeModelId(modelId),
     status: 'success',
     progress: 100,
-    modelUrl: localModelUrl(modelId, ext),
+    modelUrl: saved.modelUrl,
     rawModelUrl: '',
     fileName,
+    fileBytes: saved.fileBytes,
+    optimization: saved.optimization,
   }
 }
 
@@ -74,20 +158,19 @@ export async function cacheRemoteModelAs(taskId, rawModelUrl, ext = 'glb') {
 
   await mkdir(LOCAL_MODEL_DIR, { recursive: true })
   const targetPath = localModelPath(taskId, ext)
-  const tempPath = `${targetPath}.${Date.now()}.tmp`
+  const downloadTempPath = `${targetPath}.${Date.now()}.dl.tmp`
 
   try {
     const remote = await fetchRemoteModel(rawModelUrl)
-    await pipeline(Readable.fromWeb(remote.body), createWriteStream(tempPath))
-    const buffer = await readFile(tempPath)
-    validateModelBuffer(buffer, ext)
-    await rename(tempPath, targetPath)
+    await pipeline(Readable.fromWeb(remote.body), createWriteStream(downloadTempPath))
+    const rawBuffer = await readFile(downloadTempPath)
+    await rm(downloadTempPath, { force: true }).catch(() => {})
+    const saved = await saveLocalModel(taskId, rawBuffer, ext)
+    return saved.modelUrl
   } catch (error) {
-    await rm(tempPath, { force: true }).catch(() => {})
+    await rm(downloadTempPath, { force: true }).catch(() => {})
     throw error
   }
-
-  return localModelUrl(taskId, ext)
 }
 
 export async function proxyModel(url, response) {

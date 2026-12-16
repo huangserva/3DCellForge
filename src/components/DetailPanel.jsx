@@ -1,9 +1,10 @@
 import { Bookmark, Heart, Info, Sparkles, Tags } from 'lucide-react'
 
 import { getCell } from '../domain/cellCatalog.js'
+import { t } from '../i18n/messages.js'
 import { getAssetMetadata } from '../lib/assetMetadata.js'
 
-export function DetailPanel({ selectedCell, favoriteKey, setFavoriteKey, customCells, onNotify }) {
+export function DetailPanel({ selectedCell, favoriteKey, setFavoriteKey, customCells, language = 'en', onNotify }) {
   const cell = getCell(selectedCell, customCells)
   const metadata = getAssetMetadata(cell)
   const currentKey = `${selectedCell}:asset`
@@ -21,7 +22,7 @@ export function DetailPanel({ selectedCell, favoriteKey, setFavoriteKey, customC
         <header className="detail-title">
           <span>
             <Info size={14} />
-            Asset Details
+            {t(language, 'assetDetails')}
           </span>
           <button type="button" className={isFavorite ? 'detail-fav active' : 'detail-fav'} onClick={toggleFavorite} aria-pressed={isFavorite}>
             <Heart size={15} fill={isFavorite ? 'currentColor' : 'none'} />
@@ -53,7 +54,7 @@ export function DetailPanel({ selectedCell, favoriteKey, setFavoriteKey, customC
         <header className="panel-title">
           <span>
             <Bookmark size={14} />
-            Object Description
+            {t(language, 'objectDescription')}
           </span>
         </header>
         <p>{metadata.description}</p>
@@ -64,7 +65,7 @@ export function DetailPanel({ selectedCell, favoriteKey, setFavoriteKey, customC
         <header className="panel-title">
           <span>
             <Tags size={14} />
-            Tags
+            {t(language, 'tags')}
           </span>
         </header>
         <div className="asset-tag-list">
@@ -74,7 +75,7 @@ export function DetailPanel({ selectedCell, favoriteKey, setFavoriteKey, customC
         </div>
         <p>
           <Sparkles size={13} />
-          Inferred from {metadata.insightSource}.
+          {t(language, 'inferredFrom')} {metadata.insightSource}.
         </p>
       </section>
     </aside>

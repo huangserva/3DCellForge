@@ -25,7 +25,8 @@ export const SEEDED_GENERATED_CELLS = [
       taskId: 'dc44beb1-e1a1-4650-9337-fbe418b7b154',
       modelUrl: '/generated-models/tripo-epithelial-cell-test.glb',
       rawModelUrl: '',
-      message: 'Cached GLB from the verified Tripo epithelial test run.',
+      fileBytes: 3016020,
+      message: 'Cached GLB from the verified Tripo epithelial test run (Meshopt + WebP optimized).',
     },
   },
   {
@@ -42,7 +43,8 @@ export const SEEDED_GENERATED_CELLS = [
       taskId: '1db80a91-e202-4494-b17b-147de74cae81',
       modelUrl: '/generated-models/tripo-plant-cell-test.glb',
       rawModelUrl: '',
-      message: 'Cached GLB from the verified Tripo test run.',
+      fileBytes: 3921436,
+      message: 'Cached GLB from the verified Tripo test run (Meshopt + WebP optimized).',
     },
   },
 ]

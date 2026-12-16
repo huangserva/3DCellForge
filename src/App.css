@@ -5484,3 +5484,14 @@ input:focus-visible + i {
     width: min(440px, calc(100% - 38px));
   }
 }
+
+/* Phase 1: Dark Museum Gallery IBL contrast adjustments */
+.stage-panel.env-gallery .stage-title h1 {
+  color: #f6efe2;
+  text-shadow: 0 2px 12px rgba(0, 0, 0, 0.55);
+}
+
+.stage-panel.env-gallery .stage-title p,
+.stage-panel.env-gallery .stage-status {
+  color: rgba(244, 236, 222, 0.8);
+}

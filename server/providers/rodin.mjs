@@ -12,7 +12,7 @@ import {
   hasOutboundProxy,
 } from '../config.mjs'
 import { parseDataUrl, sanitizeFileName } from '../http-utils.mjs'
-import { cacheRemoteModelAs, hasLocalModel, localModelUrl } from '../model-store.mjs'
+import { cacheRemoteModelAs, getLocalModelBytes, hasLocalModel, localModelUrl } from '../model-store.mjs'
 import { findFirstValue } from '../object-utils.mjs'
 
 export function getRodinHealth() {
@@ -23,24 +23,56 @@ export function getRodinHealth() {
     quality: RODIN_QUALITY,
     meshMode: RODIN_MESH_MODE,
     material: RODIN_MATERIAL,
+    supportsMultiView: true,
+    maxImages: 5,
   }
+}
+
+export function buildRodinTaskSpec(payload = {}) {
+  const rawImages = Array.isArray(payload.images) && payload.images.length > 0
+    ? payload.images
+    : Array.isArray(payload.imageDataUrls) && payload.imageDataUrls.length > 0
+    ? payload.imageDataUrls
+    : [payload.imageDataUrl]
+
+  const parsedImages = rawImages.slice(0, 5).map((entry, index) => {
+    const dataUrl = typeof entry === 'string' ? entry : entry?.imageDataUrl || entry?.dataUrl
+    const parsed = parseDataUrl(dataUrl)
+    const fallbackName = index === 0
+      ? payload.fileName || `asset-reference.${parsed.ext}`
+      : `asset-view-${index + 1}.${parsed.ext}`
+    const fileName = sanitizeFileName((typeof entry === 'object' ? entry?.fileName : '') || fallbackName)
+    return { ...parsed, fileName }
+  })
+
+  const fields = {
+    geometry_file_format: 'glb',
+    material: payload.material || RODIN_MATERIAL,
+    quality: payload.quality || RODIN_QUALITY,
+    tier: payload.tier || RODIN_TIER,
+    mesh_mode: payload.meshMode || RODIN_MESH_MODE,
+  }
+
+  if (parsedImages.length > 1) {
+    fields.condition_mode = payload.conditionMode === 'fuse' ? 'fuse' : 'concat'
+  }
+  if (payload.prompt) fields.prompt = payload.prompt
+  if (payload.seed !== undefined) fields.seed = String(payload.seed)
+
+  return { images: parsedImages, fields }
 }
 
 export async function createRodinTask(payload) {
   requireRodinKey()
 
-  const image = parseDataUrl(payload.imageDataUrl)
-  const fileName = sanitizeFileName(payload.fileName || `cell-reference.${image.ext}`)
+  const { images, fields } = buildRodinTaskSpec(payload)
   const form = new FormData()
-  form.append('images', new Blob([image.buffer], { type: image.mime }), fileName)
-  form.append('geometry_file_format', 'glb')
-  form.append('material', payload.material || RODIN_MATERIAL)
-  form.append('quality', payload.quality || RODIN_QUALITY)
-  form.append('tier', payload.tier || RODIN_TIER)
-  form.append('mesh_mode', payload.meshMode || RODIN_MESH_MODE)
-
-  if (payload.prompt) form.append('prompt', payload.prompt)
-  if (payload.seed !== undefined) form.append('seed', String(payload.seed))
+  for (const image of images) {
+    form.append('images', new Blob([image.buffer], { type: image.mime }), image.fileName)
+  }
+  for (const [key, value] of Object.entries(fields)) {
+    form.append(key, value)
+  }
 
   const raw = await rodinRequest('/rodin', {
     method: 'POST',
@@ -63,6 +95,8 @@ export async function createRodinTask(payload) {
 
   return {
     provider: 'rodin',
+    tier: fields.tier,
+    imageCount: images.length,
     taskId: encodeRodinTaskId({ taskUuid, subscriptionKey }),
     status: 'queued',
     raw: sanitizeRodinRaw(raw),
@@ -85,6 +119,7 @@ export async function getRodinTask(taskId) {
       progress: 100,
       modelUrl: localModelUrl(rodinTask.taskUuid, 'glb'),
       rawModelUrl: '',
+      fileBytes: await getLocalModelBytes(rodinTask.taskUuid, 'glb'),
       error: '',
       raw: { cached: true },
     }
@@ -99,6 +134,7 @@ export async function getRodinTask(taskId) {
   const status = normalizeRodinStatus(jobs.map((job) => job.status).filter(Boolean))
   let modelUrl = ''
   let rawModelUrl = ''
+  let fileBytes = 0
   let cacheError = ''
 
   if (status === 'success') {
@@ -106,6 +142,7 @@ export async function getRodinTask(taskId) {
       const download = await getRodinDownload(rodinTask.taskUuid)
       rawModelUrl = download.url
       modelUrl = await cacheRemoteModelAs(rodinTask.taskUuid, rawModelUrl, download.ext)
+      fileBytes = await getLocalModelBytes(rodinTask.taskUuid, download.ext)
     } catch (error) {
       cacheError = error.message || 'Rodin model download failed.'
     }
@@ -118,6 +155,7 @@ export async function getRodinTask(taskId) {
     progress: getRodinProgress(status, jobs),
     modelUrl,
     rawModelUrl,
+    fileBytes,
     error: raw.error || cacheError || '',
     raw: sanitizeRodinRaw(raw),
   }

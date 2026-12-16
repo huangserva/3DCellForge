@@ -1,9 +1,18 @@
 import { motion } from 'framer-motion'
 import { Box, CheckCircle2, Clock3, Copy, Download, Edit3, Image, Layers3, RefreshCw, RotateCcw, Trash2, X } from 'lucide-react'
 
-import { FAL_MODEL_OPTIONS, GENERATION_MODE_OPTIONS, LANGUAGE_OPTIONS, SCREENSHOT_SCALE_OPTIONS } from '../config/appConfig.js'
+import {
+  ENVIRONMENT_PRESET_OPTIONS,
+  FAL_MODEL_OPTIONS,
+  GENERATION_MODE_OPTIONS,
+  LANGUAGE_OPTIONS,
+  RENDERER_BACKEND_OPTIONS,
+  SCREENSHOT_SCALE_OPTIONS,
+  TRIPO_MODEL_OPTIONS,
+} from '../config/appConfig.js'
 import { CELL_TYPES, WORKSPACE_PANELS } from '../domain/cellData.js'
 import { getCell, getCellProfile, getOrganelleDetail } from '../domain/cellCatalog.js'
+import { t } from '../i18n/messages.js'
 import { getProviderLabel } from '../services/modelApi.js'
 import { CellThumb } from './CellThumb.jsx'
 
@@ -150,6 +159,7 @@ export function WorkspaceDrawer({
 }) {
   if (!activePanel) return null
 
+  const language = settings?.language || 'en'
   const cell = findCell(allCells, selectedCell)
   const compare = findCell(allCells, compareCell)
   const detail = getOrganelleDetail(selectedCell, selectedOrganelle, customCells)
@@ -194,14 +204,14 @@ export function WorkspaceDrawer({
           </div>
           <code className="asset-model-url">{modelUrl || item.referenceSource || item.type || 'Procedural preview only'}</code>
           <div className="asset-library-actions">
-            <button type="button" onClick={() => onSelectCell(item.id)}>Open</button>
+            <button type="button" onClick={() => onSelectCell(item.id)}>{t(language, 'open')}</button>
             <button type="button" disabled={!modelUrl} onClick={() => onCopyText(modelUrl, 'Model URL copied')}>
               <Copy size={12} />
               URL
             </button>
             <button type="button" disabled={!canCompare} onClick={() => onRunProviderCompare(item.id)}>
               <RotateCcw size={12} />
-              Compare
+              {t(language, 'compare')}
             </button>
             {canDelete && (
               <button type="button" className="danger" onClick={() => onDeleteCustomCell?.(item.id)}>
@@ -226,8 +236,8 @@ export function WorkspaceDrawer({
             </div>
           </div>
           <div className="drawer-actions">
-            <button type="button" className="drawer-primary" onClick={onSaveGallery}>Save View</button>
-            <button type="button" className="drawer-secondary" onClick={onExport} disabled={!exportAvailable} title={exportReason}>Export GLB</button>
+            <button type="button" className="drawer-primary" onClick={onSaveGallery}>{t(language, 'saveView')}</button>
+            <button type="button" className="drawer-secondary" onClick={onExport} disabled={!exportAvailable} title={exportReason}>{t(language, 'exportGlb')}</button>
           </div>
           {uploadedImage && (
             <div className="uploaded-tile" style={{ '--upload-preview': `url(${uploadedImage.url})` }}>
@@ -301,7 +311,7 @@ export function WorkspaceDrawer({
             <header className="asset-section-head">
               <span>
                 <Box size={15} />
-                <strong>Generated & Imported Assets</strong>
+                <strong>{t(language, 'generatedImportedAssets')}</strong>
               </span>
               <small>{readyGeneratedAssets.length}/{generatedAssets.length} ready</small>
             </header>
@@ -322,7 +332,7 @@ export function WorkspaceDrawer({
             <header className="asset-section-head">
               <span>
                 <Layers3 size={15} />
-                <strong>Khronos Reference GLB</strong>
+                <strong>{t(language, 'khronosReference')}</strong>
               </span>
               <small>material checks</small>
             </header>
@@ -333,7 +343,7 @@ export function WorkspaceDrawer({
 
           <details className="asset-library-section starter-assets">
             <summary>
-              <span>Starter procedural scenes</span>
+              <span>{t(language, 'starterProceduralScenes')}</span>
               <small>{starterAssets.length}</small>
             </summary>
             <div className="starter-asset-grid">
@@ -473,15 +483,59 @@ export function WorkspaceDrawer({
         <div className="drawer-content settings-list">
           <label className="settings-row">
             <span>
-              <strong>Cross-Section</strong>
+              <strong>{t(language, 'settingsEnvironment')}</strong>
+              <small>{t(language, 'settingsEnvironmentHint')}</small>
+            </span>
+            <select
+              className="settings-select"
+              value={settings.environmentPreset || 'studio'}
+              onChange={(event) => onUpdateSettings({ ...settings, environmentPreset: event.target.value })}
+            >
+              {ENVIRONMENT_PRESET_OPTIONS.map((option) => (
+                <option key={option.id} value={option.id}>{language === 'zh' ? option.zhLabel : option.label}</option>
+              ))}
+            </select>
+          </label>
+          <label className="settings-row">
+            <span>
+              <strong>{t(language, 'settingsPostFx')}</strong>
+              <small>{t(language, 'settingsPostFxHint')}</small>
+            </span>
+            <input
+              type="checkbox"
+              checked={settings.postFxEnabled !== false}
+              onChange={(event) => onUpdateSettings({ ...settings, postFxEnabled: event.target.checked })}
+            />
+          </label>
+          <div className="settings-row">
+            <span>
+              <strong>{t(language, 'settingsRenderer')}</strong>
+              <small>{t(language, 'settingsRendererHint')}</small>
+            </span>
+            <div className="segmented">
+              {RENDERER_BACKEND_OPTIONS.map((option) => (
+                <button
+                  key={option.id}
+                  type="button"
+                  className={(settings.rendererBackend || 'webgl2') === option.id ? 'active' : ''}
+                  onClick={() => onUpdateSettings({ ...settings, rendererBackend: option.id })}
+                >
+                  {option.label}
+                </button>
+              ))}
+            </div>
+          </div>
+          <label className="settings-row">
+            <span>
+              <strong>{t(language, 'crossSection')}</strong>
               <small>Keep the cutaway view enabled.</small>
             </span>
             <input type="checkbox" checked={crossSection} onChange={(event) => onSetCrossSection(event.target.checked)} />
           </label>
           <div className="settings-row">
             <span>
-              <strong>Render Quality</strong>
-              <small>Balanced is faster; high uses denser DPR.</small>
+              <strong>{t(language, 'settingsQuality')}</strong>
+              <small>{t(language, 'settingsQualityHint')}</small>
             </span>
             <div className="segmented">
               {['balanced', 'high'].map((quality) => (
@@ -498,8 +552,8 @@ export function WorkspaceDrawer({
           </div>
           <label className="settings-row">
             <span>
-              <strong>Default Generation</strong>
-              <small>Used by the upload button before picking a file.</small>
+              <strong>{t(language, 'settingsDefaultGen')}</strong>
+              <small>{t(language, 'settingsDefaultGenHint')}</small>
             </span>
             <select
               className="settings-select"
@@ -513,8 +567,8 @@ export function WorkspaceDrawer({
           </label>
           <div className="settings-row">
             <span>
-              <strong>Screenshot Size</strong>
-              <small>Exports a larger PNG from the WebGL canvas.</small>
+              <strong>{t(language, 'settingsScreenshot')}</strong>
+              <small>{t(language, 'settingsScreenshotHint')}</small>
             </span>
             <div className="segmented segmented-three">
               {SCREENSHOT_SCALE_OPTIONS.map((option) => (
@@ -531,8 +585,8 @@ export function WorkspaceDrawer({
           </div>
           <div className="settings-row">
             <span>
-              <strong>Language</strong>
-              <small>Stores the preferred UI language for the workspace.</small>
+              <strong>{t(language, 'settingsLanguage')}</strong>
+              <small>{t(language, 'settingsLanguageHint')}</small>
             </span>
             <div className="segmented">
               {LANGUAGE_OPTIONS.map((option) => (
@@ -549,15 +603,15 @@ export function WorkspaceDrawer({
           </div>
           <label className="settings-row">
             <span>
-              <strong>Compact UI</strong>
-              <small>Slightly tighter panels for smaller screens.</small>
+              <strong>{t(language, 'settingsCompactUi')}</strong>
+              <small>{t(language, 'settingsCompactUiHint')}</small>
             </span>
             <input type="checkbox" checked={settings.compactUi} onChange={(event) => onUpdateSettings({ ...settings, compactUi: event.target.checked })} />
           </label>
           <label className="settings-row">
             <span>
-              <strong>Fal Model</strong>
-              <small>Used when the Fal or Auto provider reaches Fal.</small>
+              <strong>{t(language, 'settingsFalModel')}</strong>
+              <small>{t(language, 'settingsFalModelHint')}</small>
             </span>
             <select
               className="settings-select"
@@ -569,14 +623,29 @@ export function WorkspaceDrawer({
               ))}
             </select>
           </label>
+          <label className="settings-row">
+            <span>
+              <strong>{t(language, 'settingsTripoModel')}</strong>
+              <small>{t(language, 'settingsTripoModelHint')}</small>
+            </span>
+            <select
+              className="settings-select"
+              value={settings.tripoModelVersion || 'v3.5-20261108'}
+              onChange={(event) => onUpdateSettings({ ...settings, tripoModelVersion: event.target.value })}
+            >
+              {TRIPO_MODEL_OPTIONS.map((option) => (
+                <option key={option.id} value={option.id}>{option.label}</option>
+              ))}
+            </select>
+          </label>
           <div className="settings-health">
             <div>
-              <strong>API Health</strong>
+              <strong>{t(language, 'apiHealth')}</strong>
               <small>{apiHealth?.checkedAt ? `Checked ${formatDate(apiHealth.checkedAt)}` : 'Not checked yet'}</small>
             </div>
             <button type="button" className="drawer-secondary" onClick={onRefreshApiHealth}>
               <RefreshCw size={13} />
-              Refresh
+              {t(language, 'refresh')}
             </button>
             {apiHealth?.error ? (
               <p className="empty-state">{apiHealth.error}</p>
@@ -592,8 +661,8 @@ export function WorkspaceDrawer({
             )}
           </div>
           <div className="drawer-actions">
-            <button type="button" className="drawer-secondary" onClick={onClearWorkspaceCache}>Clear Cache</button>
-            <button type="button" className="drawer-secondary danger" onClick={onResetWorkspace}>Reset Data</button>
+            <button type="button" className="drawer-secondary" onClick={onClearWorkspaceCache}>{t(language, 'clearCache')}</button>
+            <button type="button" className="drawer-secondary danger" onClick={onResetWorkspace}>{t(language, 'resetData')}</button>
           </div>
         </div>
       )

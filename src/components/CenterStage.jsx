@@ -1,16 +1,25 @@
-import { useEffect, useMemo, useState } from 'react'
+import { useCallback, useEffect, useMemo, useState } from 'react'
 import { Box, Camera, CircleDot, Eye, Gauge, Layers3, Move3D, RotateCcw, Upload } from 'lucide-react'
 import { getCell, getGeneratedModelUrl, getOrganelleDetail } from '../domain/cellCatalog.js'
-import { downloadCanvasImage } from '../lib/downloads.js'
+import { t } from '../i18n/messages.js'
 import { getSceneProfile } from '../lib/assetIntelligence.js'
+import { downloadCanvasImage } from '../lib/downloads.js'
 import { downloadLayeredPngSnapshot } from '../lib/imagePipeline.js'
-import { formatBytes, formatDuration, formatNumber, getModelQuality, inspectModelUrl } from '../lib/modelQuality.js'
+import {
+  cacheModelSceneMetrics,
+  formatBytes,
+  formatDuration,
+  formatNumber,
+  getCachedModelSceneMetrics,
+  getKnownModelFileBytes,
+  getModelQuality,
+} from '../lib/modelQuality.js'
 import { inferMotionProfile } from '../lib/motionProfiles.js'
 import { canUseWebGL } from '../lib/webgl.js'
 import { getProviderLabel } from '../services/modelApi.js'
 import { CellFallback, CellScene, CinematicLayerVisual, ViewerErrorBoundary } from '../viewer/CellViewer.jsx'
 
-function ViewerControls({ crossSection, setCrossSection, viewMode, setViewMode, supportsPartControls, onModeChange }) {
+function ViewerControls({ crossSection, setCrossSection, viewMode, setViewMode, supportsPartControls, language, onModeChange }) {
   const modes = [
     { id: 'solid', icon: Box, label: 'Solid view', status: 'Solid' },
     { id: 'layers', icon: Layers3, label: 'X-Ray layer view', status: 'X-Ray' },
@@ -19,7 +28,7 @@ function ViewerControls({ crossSection, setCrossSection, viewMode, setViewMode, 
 
   return (
     <div className="viewer-controls">
-      <span>View Mode</span>
+      <span>{t(language, 'viewMode')}</span>
       <div className="mode-buttons">
         {modes.map((mode) => {
           const Icon = mode.icon
@@ -42,7 +51,7 @@ function ViewerControls({ crossSection, setCrossSection, viewMode, setViewMode, 
       </div>
       {supportsPartControls && (
         <label className="toggle-row" title="Cut into starter structural models">
-          <span>Cross-Section</span>
+          <span>{t(language, 'crossSection')}</span>
           <input
             type="checkbox"
             checked={crossSection}
@@ -62,6 +71,10 @@ export function CenterStage({
   crossSection,
   setCrossSection,
   renderQuality,
+  environmentPreset = 'studio',
+  postFxEnabled = true,
+  rendererBackend = 'webgl2',
+  language = 'en',
   screenshotScale = 1,
   customCells,
   generationHistory = [],
@@ -106,17 +119,43 @@ export function CenterStage({
   const stageStatusText = isCinematicCell
     ? `JS image relief · ${effectiveAutoRotate ? 'Auto orbit' : 'Manual orbit'} · ${effectiveStatusMode}`
     : `${generatedModelUrl ? `${generationProviderLabel} GLB loaded` : generationFailed ? `${generationProviderLabel} failed; source image shown` : referenceImageUrl ? `${generationProviderLabel} ${generation?.status || 'pending'}` : webglAvailable ? 'WebGL live 3D' : 'Fallback image'} · ${effectiveAutoRotate || effectiveProofMode ? 'Auto rotate' : 'Manual orbit'} · ${effectiveStatusMode}`
-  const referenceLabel = isCinematicCell
+  const referenceLabel = language === 'zh'
+    ? (isCinematicCell ? t(language, 'sourceImageForRelief') : `${generationProviderLabel} ${t(language, 'sourceImageFor3d')}`)
+    : isCinematicCell
     ? 'Source image used for browser-side JS depth relief'
     : generatedModelUrl
     ? `Source image used for ${generationProviderLabel} 3D generation`
     : `Source image for ${generationProviderLabel} generation`
   const viewerResetKey = `${selectedCell}-${generatedModelUrl}-${generation?.provider || 'built-in'}-${resetNonce}`
   const activeViewerError = viewerError?.key === viewerResetKey ? viewerError.message : ''
-  const activeModelMetrics = modelMetrics?.url === generatedModelUrl ? modelMetrics.data : null
+
+  const activeModelMetrics = useMemo(() => {
+    if (!generatedModelUrl) return null
+    if (modelMetrics?.url === generatedModelUrl) return modelMetrics.data
+    return getCachedModelSceneMetrics(generatedModelUrl)
+  }, [generatedModelUrl, modelMetrics])
+
   const quality = useMemo(() => getModelQuality(cell, activeModelMetrics, generationHistory), [activeModelMetrics, cell, generationHistory])
   const motionProfile = useMemo(() => inferMotionProfile(cell), [cell])
   const sceneProfile = useMemo(() => getSceneProfile(cell), [cell])
+
+  const handleSceneMetrics = useCallback((url, rawMetrics) => {
+    if (!url || !rawMetrics) return
+    const fileBytes = rawMetrics.fileBytes || generation?.fileBytes || getKnownModelFileBytes(url) || 0
+    const enriched = cacheModelSceneMetrics(url, { ...rawMetrics, fileBytes })
+    setModelMetrics((current) => {
+      if (
+        current?.url === url &&
+        current?.data?.triangleCount === enriched.triangleCount &&
+        current?.data?.textureCount === enriched.textureCount &&
+        current?.data?.fileBytes === enriched.fileBytes
+      ) {
+        return current
+      }
+      return { url, data: enriched }
+    })
+  }, [generation?.fileBytes])
+
   const viewerFallback = (
     <CellFallback
       selectedCell={selectedCell}
@@ -195,28 +234,8 @@ export function CenterStage({
     if (isCinematicCell) onExporterReady?.(null)
   }, [isCinematicCell, onExporterReady])
 
-  useEffect(() => {
-    let cancelled = false
-
-    if (!generatedModelUrl) return undefined
-
-    inspectModelUrl(generatedModelUrl)
-      .then((metrics) => {
-        if (!cancelled) setModelMetrics({ url: generatedModelUrl, data: metrics })
-      })
-      .catch((error) => {
-        if (!cancelled) {
-          setModelMetrics({ url: generatedModelUrl, data: { error: error instanceof Error ? error.message : 'Model metrics unavailable.' } })
-        }
-      })
-
-    return () => {
-      cancelled = true
-    }
-  }, [generatedModelUrl])
-
   return (
-    <section className={`stage-panel motion-${motionProfile.id} scene-${sceneProfile.id}`}>
+    <section className={`stage-panel motion-${motionProfile.id} scene-${sceneProfile.id} env-${environmentPreset}`}>
       <div className="stage-title">
         <div>
           <h1>{cell.name}</h1>
@@ -229,15 +248,17 @@ export function CenterStage({
         viewMode={viewMode}
         setViewMode={setViewMode}
         supportsPartControls={supportsPartControls}
+        language={language}
         onModeChange={handleViewModeChange}
       />
       {demoMode && <PresentationMotionField profile={sceneProfile.id} />}
       {demoMode && <DemoShowcaseOverlay cell={cell} quality={quality} referenceImageUrl={referenceImageUrl} motionProfile={motionProfile} sceneProfile={sceneProfile} />}
-      {!demoMode && <ModelQualityCard quality={quality} />}
+      {!demoMode && <ModelQualityCard quality={quality} language={language} />}
       <div className={`cell-viewer ${effectiveViewMode} ${effectiveIsolated ? 'is-isolated' : ''} ${generatedModelUrl ? 'has-glb' : ''} ${webglAvailable ? 'webgl-ready' : ''} ${isCinematicCell ? 'cinematic-viewer' : ''}`}>
         <ViewerErrorBoundary resetKey={viewerResetKey} onError={handleViewerError} fallback={viewerFallback}>
           {isCinematicCell ? (
             <CinematicLayerVisual
+              key={rendererBackend}
               imageUrl={referenceImageUrl}
               selectedOrganelle={selectedOrganelle}
               onSelectOrganelle={setSelectedOrganelle}
@@ -245,13 +266,18 @@ export function CenterStage({
               presentationMode={demoMode}
               motionProfile={sceneProfile.id}
               viewMode={effectiveViewMode}
+              environmentPreset={environmentPreset}
+              postFxEnabled={postFxEnabled}
+              rendererBackend={rendererBackend}
             />
           ) : (
             <>
-              <CellFallback selectedCell={selectedCell} modelCellId={modelCellId} referenceImageUrl={referenceImageUrl} selectedOrganelle={selectedOrganelle} onSelectOrganelle={setSelectedOrganelle} />
-              {!generationFailed && (
+              {(!webglAvailable || generationFailed || demoMode) && (
+                <CellFallback selectedCell={selectedCell} modelCellId={modelCellId} referenceImageUrl={referenceImageUrl} selectedOrganelle={selectedOrganelle} onSelectOrganelle={setSelectedOrganelle} />
+              )}
+              {webglAvailable && !generationFailed && (
                 <CellScene
-                  key={`${selectedCell}-${resetNonce}`}
+                  key={`${resetNonce}-${rendererBackend}`}
                   selectedCell={selectedCell}
                   modelCellId={modelCellId}
                   referenceImageUrl={referenceImageUrl}
@@ -263,10 +289,14 @@ export function CenterStage({
                   proofMode={effectiveProofMode}
                   viewMode={effectiveViewMode}
                   renderQuality={renderQuality}
+                  environmentPreset={environmentPreset}
+                  postFxEnabled={postFxEnabled}
+                  rendererBackend={rendererBackend}
                   presentationMode={demoMode}
                   motionProfile={sceneProfile.id}
                   onSelectOrganelle={setSelectedOrganelle}
                   onExporterReady={onExporterReady}
+                  onSceneMetrics={handleSceneMetrics}
                 />
               )}
             </>
@@ -292,14 +322,14 @@ export function CenterStage({
         <div className="generation-overlay failed">
           <strong>{generationFailureTitle}</strong>
           <span>{generation.message || 'The saved upload failed before a GLB was returned.'}</span>
-          <button type="button" onClick={() => onRetryGeneration?.(cell.id)}>Retry Generation</button>
+          <button type="button" onClick={() => onRetryGeneration?.(cell.id)}>{t(language, 'retryGeneration')}</button>
         </div>
       )}
       {activeViewerError && !generationFailed && (
         <div className="generation-overlay failed">
           <strong>3D preview unavailable</strong>
           <span>{generatedModelUrl ? 'The saved GLB could not be loaded. Showing the saved source image or fallback model instead.' : activeViewerError}</span>
-          {cell.custom && !cell.reference && cell.imageUrl && <button type="button" onClick={() => onRetryGeneration?.(cell.id)}>Retry Generation</button>}
+          {cell.custom && !cell.reference && cell.imageUrl && <button type="button" onClick={() => onRetryGeneration?.(cell.id)}>{t(language, 'retryGeneration')}</button>}
         </div>
       )}
       <div className="stage-status">
@@ -309,7 +339,7 @@ export function CenterStage({
       <div className={`stage-toolbar ${supportsPartControls ? 'with-structure' : 'compact-tools'}`}>
         <button type="button" className={autoRotate ? 'active' : ''} onClick={handleRotate} aria-pressed={autoRotate}>
           <Move3D size={14} />
-          Rotate
+          {t(language, 'rotate')}
         </button>
         {supportsPartControls && (
           <button
@@ -320,7 +350,7 @@ export function CenterStage({
             title="Focus the selected starter model part"
           >
             <Eye size={14} />
-            Focus Part
+            {t(language, 'focusPart')}
           </button>
         )}
         {supportsPartControls && (
@@ -332,25 +362,25 @@ export function CenterStage({
             title="Hide non-selected starter model parts"
           >
             <Layers3 size={14} />
-            Hide Parts
+            {t(language, 'hideParts')}
           </button>
         )}
         <button type="button" onClick={handleResetView}>
           <RotateCcw size={14} />
-          Reset View
+          {t(language, 'resetView')}
         </button>
         <button type="button" className={proofMode ? 'active proof-active' : ''} onClick={handleProofMode} aria-pressed={proofMode}>
           <Box size={14} />
-          Inspect
+          {t(language, 'inspect')}
         </button>
         <span />
         <button type="button" onClick={handleScreenshot}>
           <Camera size={14} />
-          Screenshot
+          {t(language, 'screenshot')}
         </button>
         <button type="button" onClick={onExport} disabled={!exportAvailable} title={exportReason}>
           <Upload size={14} />
-          3D Export
+          {t(language, 'export3d')}
         </button>
       </div>
     </section>
@@ -372,19 +402,33 @@ function PresentationMotionField({ profile }) {
   )
 }
 
-function ModelQualityCard({ quality }) {
+function localizeVerdict(verdict, language) {
+  if (language !== 'zh') return verdict
+  const map = {
+    'Demo-ready': t('zh', 'verdictDemoReady'),
+    Solid: t('zh', 'verdictSolid'),
+    Usable: t('zh', 'verdictUsable'),
+    'Needs better source': t('zh', 'verdictNeedsSource'),
+    Failed: t('zh', 'verdictFailed'),
+    'Preview only': t('zh', 'verdictPreviewOnly'),
+    'Waiting for GLB': t('zh', 'verdictWaiting'),
+  }
+  return map[verdict] || verdict
+}
+
+function ModelQualityCard({ quality, language = 'en' }) {
   return (
     <aside className="model-quality-card" aria-label="Model quality score">
       <div className="quality-score">
         <Gauge size={16} />
         <strong>{quality.score}</strong>
-        <span>{quality.verdict}</span>
+        <span>{localizeVerdict(quality.verdict, language)}</span>
       </div>
       <div className="quality-stats">
-        <span><strong>{quality.hasGlb ? 'Yes' : 'No'}</strong><small>GLB</small></span>
-        <span><strong>{quality.loadingMetrics ? '...' : formatBytes(quality.fileBytes)}</strong><small>file</small></span>
-        <span><strong>{quality.loadingMetrics ? '...' : formatNumber(quality.triangleCount)}</strong><small>tris</small></span>
-        <span><strong>{quality.loadingMetrics ? '...' : quality.textureCount}</strong><small>textures</small></span>
+        <span><strong>{quality.hasGlb ? t(language, 'yes') : t(language, 'no')}</strong><small>GLB</small></span>
+        <span><strong>{quality.loadingMetrics ? '...' : formatBytes(quality.fileBytes)}</strong><small>{t(language, 'statFile')}</small></span>
+        <span><strong>{quality.loadingMetrics ? '...' : formatNumber(quality.triangleCount)}</strong><small>{t(language, 'statTris')}</small></span>
+        <span><strong>{quality.loadingMetrics ? '...' : quality.textureCount}</strong><small>{t(language, 'statTextures')}</small></span>
       </div>
     </aside>
   )

@@ -3,26 +3,73 @@ import path from 'node:path'
 import { fetch as undiciFetch } from 'undici'
 import { OUTBOUND_PROXY_AGENT, TRIPO_API_BASE, TRIPO_API_KEY, TRIPO_MODEL_VERSION, hasOutboundProxy } from '../config.mjs'
 import { parseDataUrl, sanitizeFileName } from '../http-utils.mjs'
-import { cacheRemoteModel, hasLocalModel, localModelUrl, shouldUseProxy } from '../model-store.mjs'
+import { cacheRemoteModel, getLocalModelBytes, hasLocalModel, localModelUrl, shouldUseProxy } from '../model-store.mjs'
 import { findFirstValue, findModelUrl, isSuccessStatus } from '../object-utils.mjs'
+
+export const TRIPO_MODEL_VERSIONS = [
+  { id: 'v3.5-20261108', label: 'Tripo H3.5 (Flagship)', quadDefault: false },
+  { id: 'P2-20260801', label: 'Tripo P2 (Native Quad)', quadDefault: true },
+  { id: 'v3.1-20260211', label: 'Tripo H3.1 (High Detail)', quadDefault: false },
+  { id: 'v3.0-20250812', label: 'Tripo H3.0 (Legacy)', quadDefault: false },
+]
+
+export const TRIPO_MODEL_VERSION_IDS = new Set(TRIPO_MODEL_VERSIONS.map((item) => item.id))
+
+export function normalizeTripoModelVersion(version) {
+  const raw = String(version || '').trim()
+  if (TRIPO_MODEL_VERSION_IDS.has(raw)) return raw
+  if (raw.toLowerCase() === 'h3.5') return 'v3.5-20261108'
+  if (raw.toLowerCase() === 'p2') return 'P2-20260801'
+  if (raw.toLowerCase() === 'h3.1') return 'v3.1-20260211'
+  return TRIPO_MODEL_VERSION_IDS.has(TRIPO_MODEL_VERSION) ? TRIPO_MODEL_VERSION : 'v3.5-20261108'
+}
+
+export function buildTripoTaskPayload({ file, modelVersion, quad, pbr = true, textureQuality = 'HD', geometryQuality = 'detailed' }) {
+  const resolvedVersion = normalizeTripoModelVersion(modelVersion)
+  const isQuad = quad ?? resolvedVersion.startsWith('P2')
+
+  const payload = {
+    type: 'image_to_model',
+    model_version: resolvedVersion,
+    file,
+    texture: true,
+    pbr: Boolean(pbr),
+    texture_quality: textureQuality,
+    geometry_quality: geometryQuality,
+    enable_image_autofix: true,
+  }
+
+  if (isQuad) {
+    payload.quad = true
+  }
+
+  return payload
+}
 
 export function getTripoHealth() {
   return {
     configured: Boolean(TRIPO_API_KEY),
-    modelVersion: TRIPO_MODEL_VERSION,
+    modelVersion: normalizeTripoModelVersion(TRIPO_MODEL_VERSION),
+    models: TRIPO_MODEL_VERSIONS,
   }
 }
 
 export async function createTripoTask(payload) {
   requireTripoKey()
   const image = parseDataUrl(payload.imageDataUrl)
-  const fileName = sanitizeFileName(payload.fileName || `cell-reference.${image.ext}`)
+  const fileName = sanitizeFileName(payload.fileName || `asset-reference.${image.ext}`)
   const file = await uploadImageToTripo({ ...image, fileName })
-  const task = await createTripoImageTask({ file })
+  const task = await createTripoImageTask({
+    file,
+    modelVersion: payload.modelVersion || payload.tripoModelVersion,
+    quad: payload.quad,
+  })
 
   return {
     provider: 'tripo',
+    modelVersion: normalizeTripoModelVersion(payload.modelVersion || payload.tripoModelVersion),
     taskId: task.taskId,
+    status: 'queued',
     raw: task.raw,
   }
 }
@@ -40,6 +87,7 @@ export async function getTripoTask(taskId) {
       progress: 100,
       modelUrl: localModelUrl(taskId, 'glb'),
       rawModelUrl: '',
+      fileBytes: await getLocalModelBytes(taskId, 'glb'),
       error: '',
       raw: { cached: true },
     }
@@ -51,11 +99,13 @@ export async function getTripoTask(taskId) {
   const status = data.status || data.task_status || data.state || 'unknown'
   const rawModelUrl = findModelUrl(data)
   let modelUrl = rawModelUrl ? `/api/3d/model?url=${encodeURIComponent(rawModelUrl)}` : ''
+  let fileBytes = 0
   let cacheError = ''
 
   if (rawModelUrl && isSuccessStatus(status)) {
     try {
       modelUrl = await cacheRemoteModel(taskId, rawModelUrl)
+      fileBytes = await getLocalModelBytes(taskId, 'glb')
     } catch (error) {
       cacheError = error.message || 'Model cache failed.'
     }
@@ -68,6 +118,7 @@ export async function getTripoTask(taskId) {
     progress: data.progress ?? data.percent ?? null,
     modelUrl,
     rawModelUrl,
+    fileBytes,
     error: data.error || cacheError || '',
     raw,
   }
@@ -111,7 +162,7 @@ async function uploadImageToTripo({ buffer, mime, fileName }) {
   })
 
   return {
-    type: 'jpg',
+    type: format === 'jpeg' ? 'jpg' : format,
     object: {
       bucket,
       key,
@@ -119,17 +170,8 @@ async function uploadImageToTripo({ buffer, mime, fileName }) {
   }
 }
 
-async function createTripoImageTask({ file }) {
-  const payload = {
-    type: 'image_to_model',
-    model_version: TRIPO_MODEL_VERSION,
-    file,
-    texture: true,
-    pbr: true,
-    texture_quality: 'standard',
-    geometry_quality: 'standard',
-    enable_image_autofix: true,
-  }
+async function createTripoImageTask({ file, modelVersion, quad }) {
+  const payload = buildTripoTaskPayload({ file, modelVersion, quad })
 
   try {
     return normalizeTaskCreateResponse(await tripoRequest('/task', {

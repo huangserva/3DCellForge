@@ -10,7 +10,7 @@ import {
   hasOutboundProxy,
 } from '../config.mjs'
 import { parseDataUrl } from '../http-utils.mjs'
-import { cacheRemoteModelAs, hasLocalModel, localModelUrl } from '../model-store.mjs'
+import { cacheRemoteModelAs, getLocalModelBytes, hasLocalModel, localModelUrl } from '../model-store.mjs'
 
 // Meshy API v2: create on the endpoint, read every task on the Tasks route.
 const IMAGE_TO_3D_PATH = '/openapi/v2/image-to-3d'
@@ -66,6 +66,7 @@ export async function getMeshyTask(taskId) {
       progress: 100,
       modelUrl: localModelUrl(taskId, 'glb'),
       rawModelUrl: '',
+      fileBytes: await getLocalModelBytes(taskId, 'glb'),
       error: '',
       raw: { cached: true },
     }
@@ -76,6 +77,7 @@ export async function getMeshyTask(taskId) {
   let status = normalizeMeshyStatus(raw.status)
   const rawModelUrl = status === 'success' ? findMeshyModelUrl(raw) : ''
   let modelUrl = ''
+  let fileBytes = 0
   let error = status === 'failed' ? getMeshyTaskError(raw) : ''
 
   if (status === 'success') {
@@ -85,6 +87,7 @@ export async function getMeshyTask(taskId) {
     } else {
       try {
         modelUrl = await cacheRemoteModelAs(taskId, rawModelUrl, 'glb')
+        fileBytes = await getLocalModelBytes(taskId, 'glb')
       } catch (cacheError) {
         // Fall back to the backend proxy so the viewer still loads the model.
         modelUrl = `/api/3d/model?url=${encodeURIComponent(rawModelUrl)}`
@@ -100,6 +103,7 @@ export async function getMeshyTask(taskId) {
     progress: status === 'success' ? 100 : (Number.isFinite(raw.progress) ? raw.progress : null),
     modelUrl,
     rawModelUrl,
+    fileBytes,
     error,
     raw: summarizeMeshyTask(raw),
   }
