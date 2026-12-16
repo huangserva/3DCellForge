@@ -244,7 +244,7 @@ export function CenterStage({
         cellName: targetCellName,
       })
       onNotify(`Tripo v2.0 segmentation queued: ${String(task.taskId).slice(0, 10)}`)
-      const completed = await waitFor3dModel('tripo', task.taskId, (status) => {
+      const completed = await waitFor3dModel(task.taskId, 'tripo', (status) => {
         if (status?.message) onNotify(status.message)
       })
       if (completed?.modelUrl) {

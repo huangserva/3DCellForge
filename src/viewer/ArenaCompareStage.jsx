@@ -256,7 +256,7 @@ function ArenaDualRenderer({
         const target = Array.isArray(frameState?.cameraTarget) ? frameState.cameraTarget : [0, 0, 0]
         camera.lookAt(target[0], target[1], target[2])
         camera.updateMatrixWorld(true)
-        const hasCurtainTrack = Number.isFinite(frameState?.curtainRatio)
+        const hasCurtainTrack = frameState?.preset === 'arenaCompare' && Number.isFinite(frameState?.curtainRatio)
         const ratio = hasCurtainTrack ? frameState.curtainRatio : curtainRatio
         const modeOverride = hasCurtainTrack ? 'curtain' : null
         curtainOverrideRef.current = ratio

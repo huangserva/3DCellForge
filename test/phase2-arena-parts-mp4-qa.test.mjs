@@ -384,4 +384,16 @@ describe('Phase 2 Review Regressions (M1, M2, M3 & L1–L5)', () => {
     assert.equal(shouldUseProxyForVisionUrl('http://localhost:8000/v1/chat/completions'), false)
     assert.equal(shouldUseProxyForVisionUrl('https://api.openai.com/v1/chat/completions'), true)
   })
+
+  it('M1-R2 & L1-R2: polls Tripo segmentation with (taskId, provider) order and gates arena curtain track to arenaCompare', () => {
+    const centerStageSrc = readFileSync(path.resolve('src/components/CenterStage.jsx'), 'utf8')
+    const arenaStageSrc = readFileSync(path.resolve('src/viewer/ArenaCompareStage.jsx'), 'utf8')
+
+    // M1-R2: waitFor3dModel signature is (taskId, provider, onStatus) — must pass task.taskId first, 'tripo' second
+    assert.match(centerStageSrc, /waitFor3dModel\(\s*task\.taskId\s*,\s*['"]tripo['"]/)
+    assert.doesNotMatch(centerStageSrc, /waitFor3dModel\(\s*['"]tripo['"]\s*,\s*task\.taskId/)
+
+    // L1-R2: Only arenaCompare preset enables curtain mode override in ArenaDualRenderer
+    assert.match(arenaStageSrc, /frameState\?\.preset\s*===\s*['"]arenaCompare['"]\s*&&\s*Number\.isFinite\(frameState\?\.curtainRatio\)/)
+  })
 })
