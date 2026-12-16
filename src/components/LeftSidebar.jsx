@@ -2,13 +2,14 @@ import { AlertTriangle, CheckCircle2, ChevronDown, Clock3, Heart, RotateCcw, Spa
 
 import { CELL_TYPES } from '../domain/cellData.js'
 import { getCell, getPrimaryCells } from '../domain/cellCatalog.js'
+import { t } from '../i18n/messages.js'
 import { getProviderLabel } from '../services/modelApi.js'
 import { CellThumb } from './CellThumb.jsx'
 
 const ACTIVE_STATUSES = new Set(['uploading', 'processing', 'queued', 'running', 'pending'])
 const READY_STATUSES = new Set(['success', 'local'])
 
-export function LeftSidebar({ selectedCell, setSelectedCell, customCells, onDeleteCustomCell, onRetryGeneration }) {
+export function LeftSidebar({ selectedCell, setSelectedCell, customCells, language = 'en', onDeleteCustomCell, onRetryGeneration }) {
   const libraryCells = getPrimaryCells(customCells).filter((cell) => cell.custom && !cell.reference)
   const activeModel = getCell(selectedCell, customCells)
   const activeIsCustom = Boolean(activeModel.custom && !activeModel.reference)
@@ -53,13 +54,13 @@ export function LeftSidebar({ selectedCell, setSelectedCell, customCells, onDele
         <header className="panel-title">
           <span>
             <SparklesIcon size={14} />
-            Model Library
+            {t(language, 'modelLibrary')}
           </span>
           <ChevronDown size={14} />
         </header>
         <div className="pinned-models">
           <div className="pinned-model-block">
-            <span className="model-section-label">{activeIsCustom ? 'Active Asset' : 'Active Starter'}</span>
+            <span className="model-section-label">{activeIsCustom ? t(language, 'activeAsset') : t(language, 'activeStarter')}</span>
             {renderCellRow(activeModel)}
           </div>
         </div>
@@ -67,7 +68,7 @@ export function LeftSidebar({ selectedCell, setSelectedCell, customCells, onDele
           {recentCells.length > 0 && (
             <div className="recent-cells">
               <div className="recent-toggle" aria-expanded="true">
-                <span>Saved Assets</span>
+                <span>{t(language, 'savedAssets')}</span>
                 <small>{recentCells.length}</small>
                 <ChevronDown size={13} />
               </div>
@@ -77,7 +78,7 @@ export function LeftSidebar({ selectedCell, setSelectedCell, customCells, onDele
             </div>
           )}
           <div className="starter-cells">
-            <span className="model-section-label">Starter Models</span>
+            <span className="model-section-label">{t(language, 'starterModels')}</span>
             <div className="starter-cell-list">
               {starterCells.map((cell) => renderCellRow(cell, { compact: true }))}
             </div>
@@ -85,8 +86,8 @@ export function LeftSidebar({ selectedCell, setSelectedCell, customCells, onDele
           {libraryCells.length === 0 && (
             <div className="library-empty compact-empty">
               <SparklesIcon size={16} />
-              <span>No saved uploads yet.</span>
-              <small>Use Asset Source to add your own image or GLB.</small>
+              <span>{t(language, 'noSavedUploads')}</span>
+              <small>{t(language, 'noSavedUploadsHint')}</small>
             </div>
           )}
         </div>
@@ -96,14 +97,14 @@ export function LeftSidebar({ selectedCell, setSelectedCell, customCells, onDele
         <header className="panel-title">
           <span>
             <Clock3 size={14} />
-            Generation Queue
+            {t(language, 'generationQueue')}
           </span>
           <small>{queueCount}</small>
         </header>
         {queueItems.length === 0 ? (
           <div className="queue-empty">
             <Clock3 size={15} />
-            <span>No generation jobs yet.</span>
+            <span>{t(language, 'noJobs')}</span>
           </div>
         ) : (
           <div className="left-queue-list">

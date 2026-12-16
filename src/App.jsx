@@ -6,6 +6,8 @@ import {
   DEFAULT_SETTINGS,
   GALLERY_STORAGE_KEY,
   GENERATION_HISTORY_STORAGE_KEY,
+  LEGACY_SETTINGS_STORAGE_KEY,
+  MAX_CUSTOM_MODELS,
   NOTES_STORAGE_KEY,
   SETTINGS_STORAGE_KEY,
   UI_STATE_STORAGE_KEY,
@@ -26,12 +28,23 @@ import {
 } from './domain/cellCatalog.js'
 import { persistCustomCells } from './domain/cellPersistence.js'
 import { normalizeSettings, normalizeUiState } from './domain/preferences.js'
+import { t } from './i18n/messages.js'
 import { downloadBlob, downloadJson, downloadText, getCanvasImageDataUrl } from './lib/downloads.js'
 import { createImageThumbnailDataUrl, prepareImageForUpload } from './lib/imagePipeline.js'
 import { listStoredModels, saveStoredModels } from './lib/modelStore.js'
 import { deleteProject, listProjects, loadProject, saveProject } from './lib/projectStore.js'
 import { loadStoredValue, storeValue } from './lib/storage.js'
-import { analyzeAssetImage, create3dGeneration, get3dApiHealth, get3dServerLogs, getProviderLabel, getProviderPlan, uploadLocal3dModel, waitFor3dModel } from './services/modelApi.js'
+import {
+  analyzeAssetImage,
+  create3dGeneration,
+  get3dApiHealth,
+  get3dServerLogs,
+  getProviderLabel,
+  getProviderPlan,
+  list3dTasks,
+  uploadLocal3dModel,
+  waitFor3dModel,
+} from './services/modelApi.js'
 import { BottomDeck } from './components/BottomDeck.jsx'
 import { CenterStage } from './components/CenterStage.jsx'
 import { DetailPanel } from './components/DetailPanel.jsx'
@@ -122,7 +135,11 @@ function App() {
   const [galleryItems, setGalleryItems] = useState(() => loadStoredValue(GALLERY_STORAGE_KEY, []))
   const [generationHistory, setGenerationHistory] = useState(() => loadStoredValue(GENERATION_HISTORY_STORAGE_KEY, []))
   const [notes, setNotes] = useState(() => loadStoredValue(NOTES_STORAGE_KEY, {}))
-  const [settings, setSettings] = useState(() => normalizeSettings(loadStoredValue(SETTINGS_STORAGE_KEY, DEFAULT_SETTINGS)))
+  const [settings, setSettings] = useState(() => {
+    const stored = loadStoredValue(SETTINGS_STORAGE_KEY, null) ?? loadStoredValue(LEGACY_SETTINGS_STORAGE_KEY, DEFAULT_SETTINGS)
+    return normalizeSettings(stored)
+  })
+  const resumedTaskIdsRef = useRef(new Set())
   const [apiHealth, setApiHealth] = useState(null)
   const [serverLogs, setServerLogs] = useState({ entries: [], file: '', size: 0 })
   const [projects, setProjects] = useState([])
@@ -207,6 +224,128 @@ function App() {
     if (!modelLibraryHydrated) return
     saveStoredModels(customCells)
   }, [customCells, modelLibraryHydrated])
+
+  useEffect(() => {
+    if (!modelLibraryHydrated) return undefined
+    let cancelled = false
+
+    async function recoverPersistedTasks() {
+      try {
+        const { tasks = [] } = await list3dTasks({ activeOnly: false })
+        if (cancelled || !Array.isArray(tasks) || tasks.length === 0) return
+
+        const taskById = new Map(tasks.map((task) => [task.taskId, task]))
+        const pendingToResume = []
+
+        setCustomCells((current) => {
+          let changed = false
+          const next = current.map((cell) => {
+            const taskId = cell.generation?.taskId
+            if (!taskId) return cell
+            const persisted = taskById.get(taskId)
+            if (!persisted) return cell
+
+            const persistedStatus = String(persisted.status || '').toLowerCase()
+            const currentStatus = String(cell.generation?.status || '').toLowerCase()
+            if (['queued', 'pending', 'running', 'processing', 'uploading', 'waiting'].includes(persistedStatus)) {
+              pendingToResume.push({ cellId: cell.id, cellName: cell.name, taskId, provider: persisted.provider || cell.generation?.provider || 'rodin' })
+            }
+
+            if (persistedStatus !== currentStatus || (persisted.modelUrl && persisted.modelUrl !== cell.generation?.modelUrl)) {
+              changed = true
+              return {
+                ...cell,
+                generation: {
+                  ...cell.generation,
+                  status: persistedStatus || cell.generation?.status,
+                  progress: persisted.progress ?? cell.generation?.progress ?? null,
+                  modelUrl: persisted.modelUrl || cell.generation?.modelUrl || '',
+                  rawModelUrl: persisted.rawModelUrl || cell.generation?.rawModelUrl || '',
+                  fileBytes: persisted.fileBytes || cell.generation?.fileBytes || 0,
+                  message: persisted.error || cell.generation?.message || '',
+                },
+              }
+            }
+            return cell
+          })
+
+          if (changed) persistCustomCells(next)
+          return changed ? next : current
+        })
+
+        for (const item of pendingToResume) {
+          if (resumedTaskIdsRef.current.has(item.taskId)) continue
+          resumedTaskIdsRef.current.add(item.taskId)
+          const label = getProviderLabel(item.provider)
+          waitFor3dModel(item.taskId, item.provider, (status) => {
+            if (cancelled) return
+            setCustomCells((current) => {
+              const next = current.map((cell) => (cell.id === item.cellId
+                ? {
+                    ...cell,
+                    generation: {
+                      ...cell.generation,
+                      status: status.status || 'processing',
+                      progress: status.progress ?? cell.generation?.progress ?? null,
+                      message: status.progress ? `${label} progress ${status.progress}%` : `${label} status: ${status.status || 'processing'}`,
+                    },
+                  }
+                : cell))
+              persistCustomCells(next)
+              return next
+            })
+          })
+            .then((finalStatus) => {
+              if (cancelled) return
+              setCustomCells((current) => {
+                const next = current.map((cell) => (cell.id === item.cellId
+                  ? {
+                      ...cell,
+                      generation: {
+                        ...cell.generation,
+                        status: 'success',
+                        progress: 100,
+                        modelUrl: finalStatus.modelUrl,
+                        rawModelUrl: finalStatus.rawModelUrl || '',
+                        fileBytes: finalStatus.fileBytes || 0,
+                        message: `${label} GLB restored.`,
+                      },
+                    }
+                  : cell))
+                persistCustomCells(next)
+                return next
+              })
+              setToast(`${item.cellName} ${label} 3D model ready`)
+            })
+            .catch((error) => {
+              if (cancelled) return
+              setCustomCells((current) => {
+                const next = current.map((cell) => (cell.id === item.cellId
+                  ? {
+                      ...cell,
+                      generation: {
+                        ...cell.generation,
+                        status: 'failed',
+                        progress: null,
+                        message: error instanceof Error ? error.message : 'Recovered task failed.',
+                      },
+                    }
+                  : cell))
+                persistCustomCells(next)
+                return next
+              })
+            })
+        }
+      } catch {
+        // Offline or API server not started yet; ignore silently
+      }
+    }
+
+    recoverPersistedTasks()
+    return () => {
+      cancelled = true
+    }
+  }, [modelLibraryHydrated])
 
   useEffect(() => {
     storeValue(UI_STATE_STORAGE_KEY, {
@@ -458,6 +597,9 @@ function App() {
           fileName,
           prompt: getGenerationPrompt(customCell),
           modelId: provider === 'fal' ? settings.falModelId : undefined,
+          modelVersion: provider === 'tripo' ? settings.tripoModelVersion : undefined,
+          cellId: customCell.id,
+          cellName: customCell.name,
         })
 
         updateCustomCell(customCell.id, (cell) => ({
@@ -509,6 +651,7 @@ function App() {
             taskId: task.taskId,
             modelUrl: finalStatus.modelUrl,
             rawModelUrl: finalStatus.rawModelUrl,
+            fileBytes: finalStatus.fileBytes || 0,
             message: `${label} GLB loaded.`,
           },
         }))
@@ -614,7 +757,7 @@ function App() {
         progress: 0,
         message: requestedMode === 'cinematic' ? 'Building browser-side JS depth relief.' : 'Sending image to backend.',
       }
-      const nextCustomCells = [customCell, ...customCells].slice(0, 8)
+      const nextCustomCells = [customCell, ...customCells].slice(0, MAX_CUSTOM_MODELS)
       persistCustomCells(nextCustomCells)
 
       setCustomCells(nextCustomCells)
@@ -665,7 +808,7 @@ function App() {
         sourceImageUrl: '',
         message: 'Importing local GLB/GLTF.',
       })
-      const nextCustomCells = [customCell, ...customCells].slice(0, 8)
+      const nextCustomCells = [customCell, ...customCells].slice(0, MAX_CUSTOM_MODELS)
       persistCustomCells(nextCustomCells)
 
       setCustomCells(nextCustomCells)
@@ -686,6 +829,7 @@ function App() {
           taskId: localModel.taskId,
           modelUrl: localModel.modelUrl,
           rawModelUrl: '',
+          fileBytes: localModel.fileBytes || 0,
           message: 'Local GLB loaded from disk cache.',
         },
       }))
@@ -1041,7 +1185,7 @@ function App() {
     }))
 
     setCustomCells((current) => {
-      const next = [...comparisonCells, ...current].slice(0, 12)
+      const next = [...comparisonCells, ...current].slice(0, MAX_CUSTOM_MODELS)
       persistCustomCells(next)
       return next
     })
@@ -1137,7 +1281,7 @@ function App() {
         <StatusToast message={toast} />
         {demoMode && (
           <button type="button" className="demo-exit-button" onClick={toggleDemoMode}>
-            Exit Demo
+            {t(settings.language, 'exitDemo')}
           </button>
         )}
         <div className="studio-workbench-v2">
@@ -1149,6 +1293,10 @@ function App() {
               crossSection={crossSection}
               setCrossSection={setCrossSection}
               renderQuality={settings.quality}
+              environmentPreset={settings.environmentPreset}
+              postFxEnabled={settings.postFxEnabled}
+              rendererBackend={settings.rendererBackend}
+              language={settings.language}
               screenshotScale={settings.screenshotScale}
               customCells={customCells}
               generationHistory={generationHistory}
@@ -1168,6 +1316,7 @@ function App() {
               selectedCell={selectedCell}
               setSelectedCell={handleSelectCell}
               customCells={customCells}
+              language={settings.language}
               onDeleteCustomCell={handleDeleteCustomCell}
               onRetryGeneration={handleRetryGeneration}
             />
@@ -1180,7 +1329,7 @@ function App() {
             aria-expanded={inspectorOpen}
           >
             <Info size={16} />
-            Info
+            {t(settings.language, 'info')}
           </button>
 
           {inspectorOpen && (
@@ -1189,7 +1338,7 @@ function App() {
               <div className="inspector-zone open">
                 <button type="button" className="inspector-close" onClick={() => setInspectorOpen(false)}>
                   <X size={15} />
-                  Close
+                  {t(settings.language, 'close')}
                 </button>
                 <DetailPanel
                   selectedCell={selectedCell}
@@ -1197,6 +1346,7 @@ function App() {
                   favoriteKey={favoriteKey}
                   setFavoriteKey={setFavoriteKey}
                   customCells={customCells}
+                  language={settings.language}
                   onNotify={setToast}
                 />
               </div>
@@ -1211,6 +1361,7 @@ function App() {
               uploadedImage={uploadedImage}
               latestUploadCell={latestUploadCell}
               generationMode={settings.generationMode}
+              language={settings.language}
               onGenerationModeChange={(generationMode) => setSettings((current) => ({ ...current, generationMode }))}
               onUploadImage={handleUploadImage}
               compareCell={compareCell}

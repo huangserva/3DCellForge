@@ -117,31 +117,32 @@ describe('server utility functions', () => {
   })
 
   it('normalizes Fal model ids, task ids, inputs, statuses, and model files', () => {
-    const task = { modelId: 'tripo3d/tripo/v2.5/image-to-3d', requestId: 'fal-request-1' }
+    const task = { modelId: 'tripo3d/h3.5/image-to-3d', requestId: 'fal-request-1' }
     const encoded = encodeFalTaskId(task)
 
     assert.deepEqual(decodeFalTaskId(encoded), task)
-    assert.equal(normalizeFalModelId('tripo3d/tripo/v2.5/image-to-3d'), 'tripo3d/tripo/v2.5/image-to-3d')
-    assert.equal(normalizeFalModelId('fal-ai/tripo3d/v2.5/image-to-3d'), 'fal-ai/hunyuan3d/v2')
+    assert.equal(normalizeFalModelId('tripo3d/h3.5/image-to-3d'), 'tripo3d/h3.5/image-to-3d')
+    assert.equal(normalizeFalModelId('tripo3d/tripo/v2.5/image-to-3d'), 'tripo3d/h3.5/image-to-3d')
+    assert.equal(normalizeFalModelId('fal-ai/unknown-model'), 'fal-ai/trellis-2')
     assert.equal(normalizeFalStatus('IN_QUEUE'), 'queued')
     assert.equal(normalizeFalStatus('IN_PROGRESS'), 'running')
     assert.equal(normalizeFalStatus('COMPLETED'), 'success')
     assert.equal(normalizeFalStatus('ERROR'), 'failed')
 
     assert.deepEqual(
-      buildFalInput('fal-ai/hunyuan3d/v2', 'https://cdn.example.com/input.png', { seed: 12 }),
-      { input_image_url: 'https://cdn.example.com/input.png', seed: 12 },
+      buildFalInput('fal-ai/trellis-2', 'https://cdn.example.com/input.png', { seed: 12 }),
+      { image_url: 'https://cdn.example.com/input.png', resolution: 1024, texture_size: 2048, seed: 12 },
     )
     assert.deepEqual(
-      buildFalInput('fal-ai/hyper3d/rodin', 'https://cdn.example.com/input.png', { prompt: 'a detailed cell', seed: 7 }),
+      buildFalInput('fal-ai/hyper3d/rodin/v2.5', 'https://cdn.example.com/input.png', { prompt: 'a detailed artifact', seed: 7 }),
       {
         geometry_file_format: 'glb',
         input_image_urls: ['https://cdn.example.com/input.png'],
         material: 'PBR',
-        prompt: 'a detailed cell',
+        prompt: 'a detailed artifact',
         quality: 'medium',
         seed: 7,
-        tier: 'Regular',
+        tier: 'Gen-2.5',
       },
     )
 

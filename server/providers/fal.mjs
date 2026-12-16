@@ -3,52 +3,80 @@ import { fetch as undiciFetch } from 'undici'
 
 import { FAL_API_KEY, FAL_DEFAULT_MODEL, OUTBOUND_PROXY_AGENT } from '../config.mjs'
 import { parseDataUrl } from '../http-utils.mjs'
-import { cacheRemoteModelAs, hasLocalModel, localModelUrl } from '../model-store.mjs'
+import { cacheRemoteModelAs, getLocalModelBytes, hasLocalModel, localModelUrl } from '../model-store.mjs'
 import { isSuccessStatus } from '../object-utils.mjs'
 
 export const FAL_MODEL_DEFINITIONS = [
   {
-    id: 'fal-ai/hunyuan3d/v2',
-    label: 'Hunyuan3D v2',
+    id: 'fal-ai/trellis-2',
+    label: 'TRELLIS.2 (O-Voxel PBR)',
+    pricingHint: '~$0.25–0.35 / run',
+    imageField: 'image_url',
+    defaults: { resolution: 1024, texture_size: 2048 },
+    supportsSeed: true,
+    supportsMultiView: false,
+  },
+  {
+    id: 'fal-ai/hunyuan-3d/v3.1/pro/image-to-3d',
+    label: 'Hunyuan3D v3.1 Pro',
+    pricingHint: '~$0.22–0.45 / run',
     imageField: 'input_image_url',
-    defaults: {},
+    defaults: { enable_pbr: true },
     supportsSeed: true,
+    supportsMultiView: true,
   },
   {
-    id: 'fal-ai/trellis',
-    label: 'TRELLIS',
-    imageField: 'image_url',
-    defaults: { texture_size: '1024' },
-    supportsSeed: true,
-  },
-  {
-    id: 'fal-ai/triposr',
-    label: 'TripoSR',
-    imageField: 'image_url',
-    defaults: { do_remove_background: true, output_format: 'glb' },
-    supportsSeed: false,
-  },
-  {
-    id: 'tripo3d/tripo/v2.5/image-to-3d',
-    label: 'Tripo3D v2.5',
-    imageField: 'image_url',
-    defaults: { orientation: 'align_image', pbr: true, texture: 'standard' },
-    supportsSeed: true,
-  },
-  {
-    id: 'fal-ai/hyper3d/rodin',
-    label: 'Hyper3D Rodin',
+    id: 'fal-ai/hyper3d/rodin/v2.5',
+    label: 'Hyper3D Rodin v2.5',
+    pricingHint: '~$0.40 / run',
     imageField: 'input_image_urls',
     defaults: {
       geometry_file_format: 'glb',
       material: 'PBR',
       quality: 'medium',
-      tier: 'Regular',
+      tier: 'Gen-2.5',
     },
     supportsPrompt: true,
     supportsSeed: true,
+    supportsMultiView: true,
+  },
+  {
+    id: 'tripo3d/h3.5/image-to-3d',
+    label: 'Tripo H3.5 Flagship',
+    pricingHint: '~$0.30–0.45 / run',
+    imageField: 'image_url',
+    defaults: { pbr: true, texture: 'HD' },
+    supportsSeed: true,
+    supportsMultiView: false,
+  },
+  {
+    id: 'tripo3d/p2/image-to-3d',
+    label: 'Tripo P2 (Native Quad)',
+    pricingHint: '~$1.00–1.30 / run',
+    imageField: 'image_url',
+    defaults: { pbr: true, quad: true },
+    supportsSeed: true,
+    supportsMultiView: false,
+  },
+  {
+    id: 'fal-ai/sam-3/3d-objects',
+    label: 'SAM 3D Objects (In-the-Wild)',
+    pricingHint: '~$0.20–0.35 / run',
+    imageField: 'image_url',
+    defaults: {},
+    supportsPrompt: true,
+    supportsSeed: true,
+    supportsMultiView: false,
   },
 ]
+
+export const LEGACY_FAL_MODEL_ALIASES = {
+  'fal-ai/trellis': 'fal-ai/trellis-2',
+  'fal-ai/hunyuan3d/v2': 'fal-ai/hunyuan-3d/v3.1/pro/image-to-3d',
+  'fal-ai/hyper3d/rodin': 'fal-ai/hyper3d/rodin/v2.5',
+  'tripo3d/tripo/v2.5/image-to-3d': 'tripo3d/h3.5/image-to-3d',
+  'fal-ai/triposr': 'fal-ai/trellis-2',
+}
 
 export const FAL_MODEL_IDS = new Set(FAL_MODEL_DEFINITIONS.map((model) => model.id))
 const FALLBACK_FAL_MODEL = FAL_MODEL_DEFINITIONS[0].id
@@ -58,17 +86,26 @@ export function getFalHealth() {
   return {
     configured: Boolean(FAL_API_KEY),
     defaultModel: normalizeFalModelId(FAL_DEFAULT_MODEL),
-    models: FAL_MODEL_DEFINITIONS.map(({ id, label }) => ({ id, label })),
+    models: FAL_MODEL_DEFINITIONS.map(({ id, label, pricingHint }) => ({ id, label, pricingHint })),
   }
 }
 
 export async function createFalTask(payload) {
   const client = getFalClient()
   const modelId = normalizeFalModelId(payload.modelId || payload.falModelId || FAL_DEFAULT_MODEL)
-  const image = parseDataUrl(payload.imageDataUrl)
-  const blob = new Blob([image.buffer], { type: image.mime })
-  const imageUrl = await client.storage.upload(blob, { lifecycle: { expiresIn: '1d' } })
-  const input = buildFalInput(modelId, imageUrl, payload)
+  const rawImages = Array.isArray(payload.images) && payload.images.length > 0
+    ? payload.images
+    : [payload.imageDataUrl]
+
+  const uploadedUrls = []
+  for (const dataUrl of rawImages) {
+    const image = parseDataUrl(dataUrl)
+    const blob = new Blob([image.buffer], { type: image.mime })
+    const uploadedUrl = await client.storage.upload(blob, { lifecycle: { expiresIn: '1d' } })
+    uploadedUrls.push(uploadedUrl)
+  }
+
+  const input = buildFalInput(modelId, uploadedUrls.length > 1 ? uploadedUrls : uploadedUrls[0], payload)
   const raw = await client.queue.submit(modelId, { input })
   const requestId = raw.request_id || raw.requestId
 
@@ -80,6 +117,7 @@ export async function createFalTask(payload) {
 
   return {
     provider: 'fal',
+    modelId,
     taskId: encodeFalTaskId({ modelId, requestId }),
     status: normalizeFalStatus(raw.status),
     raw,
@@ -98,11 +136,13 @@ export async function getFalTask(taskId) {
   if (await hasLocalModel(cacheId, 'glb')) {
     return {
       provider: 'fal',
+      modelId: task.modelId,
       taskId,
       status: 'success',
       progress: 100,
       modelUrl: localModelUrl(cacheId, 'glb'),
       rawModelUrl: '',
+      fileBytes: await getLocalModelBytes(cacheId, 'glb'),
       error: '',
       raw: { cached: true },
     }
@@ -112,6 +152,7 @@ export async function getFalTask(taskId) {
   const status = normalizeFalStatus(statusRaw.status)
   let modelUrl = ''
   let rawModelUrl = ''
+  let fileBytes = 0
   let cacheError = ''
   let result = null
 
@@ -123,6 +164,7 @@ export async function getFalTask(taskId) {
     if (rawModelUrl) {
       try {
         modelUrl = await cacheRemoteModelAs(cacheId, rawModelUrl, modelFile.ext)
+        fileBytes = await getLocalModelBytes(cacheId, modelFile.ext)
       } catch (error) {
         cacheError = error.message || 'Fal model cache failed.'
         modelUrl = `/api/3d/model?url=${encodeURIComponent(rawModelUrl)}`
@@ -134,24 +176,31 @@ export async function getFalTask(taskId) {
 
   return {
     provider: 'fal',
+    modelId: task.modelId,
     taskId,
     status,
     progress: getFalProgress(statusRaw, status),
     modelUrl,
     rawModelUrl,
+    fileBytes,
     error: statusRaw.error || cacheError || '',
     raw: result?.data ?? result ?? statusRaw,
   }
 }
 
-export function buildFalInput(modelId, imageUrl, payload = {}) {
+export function buildFalInput(modelId, imageUrlOrUrls, payload = {}) {
   const model = getFalModelDefinition(modelId)
   const input = { ...model.defaults }
+  const imageUrls = Array.isArray(imageUrlOrUrls) ? imageUrlOrUrls.filter(Boolean) : [imageUrlOrUrls].filter(Boolean)
+  const primaryImageUrl = imageUrls[0] || ''
 
   if (model.imageField === 'input_image_urls') {
-    input.input_image_urls = [imageUrl]
+    input.input_image_urls = imageUrls
+    if (imageUrls.length > 1) {
+      input.condition_mode = payload.conditionMode || 'concat'
+    }
   } else {
-    input[model.imageField] = imageUrl
+    input[model.imageField] = primaryImageUrl
   }
 
   if (model.supportsPrompt && payload.prompt) input.prompt = payload.prompt
@@ -195,7 +244,9 @@ export function normalizeFalStatus(value) {
 
 export function normalizeFalModelId(value) {
   const modelId = String(value || '').trim().replace(/^\/+|\/+$/g, '')
-  return FAL_MODEL_IDS.has(modelId) ? modelId : FALLBACK_FAL_MODEL
+  if (FAL_MODEL_IDS.has(modelId)) return modelId
+  if (LEGACY_FAL_MODEL_ALIASES[modelId]) return LEGACY_FAL_MODEL_ALIASES[modelId]
+  return FALLBACK_FAL_MODEL
 }
 
 export function findFalModelFile(value) {
@@ -232,7 +283,7 @@ function getFalCacheId(task) {
 function getFalProgress(raw, status) {
   if (status === 'success') return 100
   if (status === 'failed') return null
-  if (status === 'queued') return Number.isFinite(raw.queue_position) ? 0 : 0
+  if (status === 'queued') return 0
   if (typeof raw.progress === 'number') return raw.progress
   if (typeof raw.percent === 'number') return raw.percent
   return null

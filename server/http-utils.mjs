@@ -2,7 +2,7 @@ import { BODY_LIMIT, MODEL_UPLOAD_LIMIT } from './config.mjs'
 
 export function setCorsHeaders(response) {
   response.setHeader('Access-Control-Allow-Origin', process.env.CORS_ORIGIN || '*')
-  response.setHeader('Access-Control-Allow-Methods', 'GET,POST,OPTIONS')
+  response.setHeader('Access-Control-Allow-Methods', 'GET,POST,DELETE,OPTIONS')
   response.setHeader('Access-Control-Allow-Headers', 'Content-Type,Authorization')
 }
 

@@ -37,11 +37,11 @@ export function getProviderLabel(provider) {
   return GENERATION_PROVIDER_OPTIONS.find((item) => item.id === provider)?.label ?? 'Hyper3D'
 }
 
-export async function create3dGeneration({ provider, imageDataUrl, fileName, prompt, modelId }) {
+export async function create3dGeneration({ provider, imageDataUrl, images, fileName, prompt, modelId, modelVersion, cellId, cellName }) {
   const response = await fetch(apiUrl('/api/3d/generate'), {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ provider, imageDataUrl, fileName, prompt, modelId }),
+    body: JSON.stringify({ provider, imageDataUrl, images, fileName, prompt, modelId, modelVersion, cellId, cellName }),
   })
 
   return readApiResponse(response)
@@ -74,6 +74,19 @@ export async function get3dApiHealth() {
 
 export async function get3dServerLogs(limit = 100) {
   const response = await fetch(apiUrl(`/api/3d/logs?limit=${encodeURIComponent(limit)}`))
+  return readApiResponse(response)
+}
+
+export async function list3dTasks({ activeOnly = false } = {}) {
+  const query = activeOnly ? '?activeOnly=true' : ''
+  const response = await fetch(apiUrl(`/api/3d/tasks${query}`))
+  return readApiResponse(response)
+}
+
+export async function delete3dTask(taskId) {
+  const response = await fetch(apiUrl(`/api/3d/tasks/${encodeURIComponent(taskId)}`), {
+    method: 'DELETE',
+  })
   return readApiResponse(response)
 }
 

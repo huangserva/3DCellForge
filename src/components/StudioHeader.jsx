@@ -1,31 +1,7 @@
 import { BookOpen, Box, ChevronDown, Grid3X3, Library, MonitorPlay, ScrollText, Settings } from 'lucide-react'
-
-const HEADER_TEXT = {
-  en: {
-    title: '3D Model Studio',
-    subtitle: 'Generate, inspect, and present 3D assets',
-    Gallery: 'Gallery',
-    Library: 'Library',
-    Notebooks: 'Notebooks',
-    Logs: 'Logs',
-    Settings: 'Settings',
-    Demo: 'Demo',
-  },
-  zh: {
-    title: '3D模型工作室',
-    subtitle: '生成、检查和演示3D模型',
-    Gallery: '作品集',
-    Library: '模型库',
-    Notebooks: '笔记',
-    Logs: '日志',
-    Settings: '设置',
-    Demo: '演示',
-  },
-}
+import { t } from '../i18n/messages.js'
 
 export function StudioHeader({ activePanel, setActivePanel, demoMode, language = 'en', onToggleDemoMode, onNotify }) {
-  const text = HEADER_TEXT[language] || HEADER_TEXT.en
-
   function openPanel(panel) {
     const next = activePanel === panel ? null : panel
     setActivePanel(next)
@@ -39,34 +15,34 @@ export function StudioHeader({ activePanel, setActivePanel, demoMode, language =
           <Box size={30} />
         </div>
         <div>
-          <strong>{text.title}</strong>
-          <span>{text.subtitle}</span>
+          <strong>{t(language, 'brandTitle')}</strong>
+          <span>{t(language, 'brandSubtitle')}</span>
         </div>
       </div>
       <nav className="studio-nav">
         <button type="button" className={activePanel === 'Gallery' ? 'active' : ''} onClick={() => openPanel('Gallery')}>
           <Grid3X3 size={15} />
-          {text.Gallery}
+          {t(language, 'navGallery')}
         </button>
         <button type="button" className={activePanel === 'Library' ? 'active' : ''} onClick={() => openPanel('Library')}>
           <Library size={15} />
-          {text.Library}
+          {t(language, 'navLibrary')}
         </button>
         <button type="button" className={activePanel === 'Notebooks' ? 'active' : ''} onClick={() => openPanel('Notebooks')}>
           <BookOpen size={15} />
-          {text.Notebooks}
+          {t(language, 'navNotebooks')}
         </button>
         <button type="button" className={activePanel === 'Logs' ? 'active' : ''} onClick={() => openPanel('Logs')}>
           <ScrollText size={15} />
-          {text.Logs}
+          {t(language, 'navLogs')}
         </button>
         <button type="button" className={activePanel === 'Settings' ? 'active' : ''} onClick={() => openPanel('Settings')}>
           <Settings size={15} />
-          {text.Settings}
+          {t(language, 'navSettings')}
         </button>
         <button type="button" className={demoMode ? 'active' : ''} onClick={onToggleDemoMode}>
           <MonitorPlay size={15} />
-          {text.Demo}
+          {t(language, 'navDemo')}
         </button>
       </nav>
       <button type="button" className={activePanel === 'Profile' ? 'profile-button active' : 'profile-button'} onClick={() => openPanel('Profile')}>

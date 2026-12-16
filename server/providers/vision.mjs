@@ -1,10 +1,10 @@
 import { fetch as undiciFetch } from 'undici'
 
 import {
-  OPENAI_API_BASE,
-  OPENAI_API_KEY,
-  OPENAI_VISION_MODEL,
   OUTBOUND_PROXY_AGENT,
+  VISION_API_BASE,
+  VISION_API_KEY,
+  VISION_MODEL,
   VISION_PROVIDER,
   hasOutboundProxy,
 } from '../config.mjs'
@@ -20,34 +20,91 @@ const CATEGORY_LABELS = {
   specimen: 'Organic Specimen',
 }
 
-export function getVisionHealth() {
+export function resolveVisionConfig(overrides = {}) {
+  const provider = String(overrides.provider || VISION_PROVIDER || 'openai-compatible').trim()
+  const baseUrl = String(overrides.baseUrl || VISION_API_BASE || 'https://api.openai.com/v1').trim().replace(/\/$/, '')
+  const model = String(overrides.model || VISION_MODEL || 'gpt-4.1-mini').trim()
+  const apiKey = overrides.apiKey !== undefined ? overrides.apiKey : VISION_API_KEY
+
   return {
-    provider: VISION_PROVIDER,
-    configured: VISION_PROVIDER === 'openai' && Boolean(OPENAI_API_KEY),
-    model: VISION_PROVIDER === 'openai' ? OPENAI_VISION_MODEL : '',
-    baseUrl: VISION_PROVIDER === 'openai' ? OPENAI_API_BASE : '',
+    provider,
+    baseUrl,
+    model,
+    apiKey,
+    configured: Boolean(apiKey && baseUrl && model),
+  }
+}
+
+export function buildVisionRequestBody(imageDataUrl, fileName, model) {
+  return {
+    model,
+    response_format: { type: 'json_object' },
+    temperature: 0.2,
+    messages: [
+      {
+        role: 'system',
+        content: [
+          'You analyze a reference image for a 3D model studio.',
+          'Return only a compact JSON object.',
+          'Allowed categoryId values: artifact, road, vessel, aircraft, product, specimen.',
+          'Choose vessel for aircraft carriers, warships, ships, or submarines, even if the word aircraft appears.',
+          'Choose artifact for museum relics, bronze objects, masks, statues, ancient objects, or archaeological items.',
+          'Describe what matters for making and presenting the 3D asset, not generic biology unless it is truly biological.',
+        ].join(' '),
+      },
+      {
+        role: 'user',
+        content: [
+          {
+            type: 'text',
+            text: [
+              `File name: ${fileName}`,
+              'Return JSON with these keys:',
+              'objectName, categoryId, categoryLabel, description, material, inspectionFocus, presentation, generationPrompt, tags, confidence, reason.',
+              'Keep objectName short and human-readable.',
+              'generationPrompt should help an image-to-3D model preserve one integrated object, correct silhouette, materials, and key structure.',
+            ].join(' '),
+          },
+          {
+            type: 'image_url',
+            image_url: { url: imageDataUrl },
+          },
+        ],
+      },
+    ],
+  }
+}
+
+export function getVisionHealth() {
+  const cfg = resolveVisionConfig()
+  return {
+    provider: cfg.provider,
+    configured: cfg.configured,
+    model: cfg.model,
+    baseUrl: cfg.baseUrl,
   }
 }
 
 export async function analyzeAssetImage(payload = {}) {
   const image = parseDataUrl(payload.imageDataUrl)
   const fileName = sanitizeFileName(payload.fileName || `asset-reference.${image.ext}`)
+  const cfg = resolveVisionConfig({
+    provider: payload.visionProvider,
+    baseUrl: payload.visionBaseUrl,
+    model: payload.visionModel,
+  })
 
-  if (VISION_PROVIDER !== 'openai') {
-    return unavailableInsight(fileName, `VISION_PROVIDER=${VISION_PROVIDER} is not supported yet.`)
+  if (!cfg.configured) {
+    return unavailableInsight(fileName, cfg, 'VISION_API_KEY / OPENAI_API_KEY is not configured on the backend.')
   }
 
-  if (!OPENAI_API_KEY) {
-    return unavailableInsight(fileName, 'OPENAI_API_KEY is not configured on the backend.')
-  }
-
-  const raw = await openAiVisionRequest(payload.imageDataUrl, fileName)
+  const raw = await openAiCompatibleVisionRequest(payload.imageDataUrl, fileName, cfg)
   const content = raw?.choices?.[0]?.message?.content || ''
   const parsed = extractJsonObject(content)
   return normalizeVisionInsight(parsed, {
     fileName,
-    provider: 'openai',
-    model: OPENAI_VISION_MODEL,
+    provider: cfg.provider,
+    model: cfg.model,
     raw,
   })
 }
@@ -58,7 +115,7 @@ export function normalizeVisionInsight(raw = {}, context = {}) {
   const tags = normalizeTags(raw.tags)
 
   return {
-    provider: context.provider || 'openai',
+    provider: context.provider || 'openai-compatible',
     model: context.model || '',
     configured: true,
     status: 'success',
@@ -91,56 +148,24 @@ export function extractJsonObject(content) {
   }
 }
 
-async function openAiVisionRequest(imageDataUrl, fileName) {
+async function openAiCompatibleVisionRequest(imageDataUrl, fileName, cfg) {
+  const endpoint = cfg.baseUrl.endsWith('/chat/completions')
+    ? cfg.baseUrl
+    : `${cfg.baseUrl}/chat/completions`
+
   let response
   try {
-    response = await undiciFetch(`${OPENAI_API_BASE.replace(/\/$/, '')}/chat/completions`, {
+    response = await undiciFetch(endpoint, {
       method: 'POST',
       ...(OUTBOUND_PROXY_AGENT ? { dispatcher: OUTBOUND_PROXY_AGENT } : {}),
       headers: {
-        Authorization: `Bearer ${OPENAI_API_KEY}`,
+        Authorization: `Bearer ${cfg.apiKey}`,
         'Content-Type': 'application/json',
       },
-      body: JSON.stringify({
-        model: OPENAI_VISION_MODEL,
-        response_format: { type: 'json_object' },
-        temperature: 0.2,
-        messages: [
-          {
-            role: 'system',
-            content: [
-              'You analyze a reference image for a 3D model studio.',
-              'Return only a compact JSON object.',
-              'Allowed categoryId values: artifact, road, vessel, aircraft, product, specimen.',
-              'Choose vessel for aircraft carriers, warships, ships, or submarines, even if the word aircraft appears.',
-              'Choose artifact for museum relics, bronze objects, masks, statues, ancient objects, or archaeological items.',
-              'Describe what matters for making and presenting the 3D asset, not generic biology unless it is truly biological.',
-            ].join(' '),
-          },
-          {
-            role: 'user',
-            content: [
-              {
-                type: 'text',
-                text: [
-                  `File name: ${fileName}`,
-                  'Return JSON with these keys:',
-                  'objectName, categoryId, categoryLabel, description, material, inspectionFocus, presentation, generationPrompt, tags, confidence, reason.',
-                  'Keep objectName short and human-readable.',
-                  'generationPrompt should help an image-to-3D model preserve one integrated object, correct silhouette, materials, and key structure.',
-                ].join(' '),
-              },
-              {
-                type: 'image_url',
-                image_url: { url: imageDataUrl },
-              },
-            ],
-          },
-        ],
-      }),
+      body: JSON.stringify(buildVisionRequestBody(imageDataUrl, fileName, cfg.model)),
     })
   } catch (error) {
-    const wrapped = new Error(`OpenAI vision network request failed: ${error.message}`)
+    const wrapped = new Error(`Vision network request failed: ${error.message}`)
     wrapped.detail = {
       cause: error.cause?.message || error.cause?.code || '',
       proxy: hasOutboundProxy(),
@@ -153,23 +178,23 @@ async function openAiVisionRequest(imageDataUrl, fileName) {
   try {
     data = text ? JSON.parse(text) : {}
   } catch {
-    data = { error: { message: text || 'Non-JSON response from OpenAI.' } }
+    data = { error: { message: text || 'Non-JSON response from vision provider.' } }
   }
 
   if (!response.ok || data.error) {
-    const error = new Error(data.error?.message || data.message || `OpenAI vision request failed with ${response.status}.`)
+    const error = new Error(data.error?.message || data.message || `Vision request failed with ${response.status}.`)
     error.status = response.status || 502
-    error.detail = sanitizeOpenAiRaw(data)
+    error.detail = sanitizeVisionRaw(data)
     throw error
   }
 
-  return sanitizeOpenAiRaw(data)
+  return sanitizeVisionRaw(data)
 }
 
-function unavailableInsight(fileName, message) {
+function unavailableInsight(fileName, cfg, message) {
   return {
-    provider: VISION_PROVIDER,
-    model: VISION_PROVIDER === 'openai' ? OPENAI_VISION_MODEL : '',
+    provider: cfg.provider,
+    model: cfg.model,
     configured: false,
     status: 'unavailable',
     objectName: fileName.replace(/\.[^.]+$/, '').replace(/[-_]+/g, ' ').trim() || 'Uploaded asset',
@@ -216,7 +241,7 @@ function cleanText(value, maxLength) {
   return text.length > maxLength ? `${text.slice(0, maxLength - 1).trim()}…` : text
 }
 
-function sanitizeOpenAiRaw(raw) {
+function sanitizeVisionRaw(raw) {
   if (!raw || typeof raw !== 'object') return raw
   return JSON.parse(JSON.stringify(raw, (key, value) => {
     if (['authorization', 'api_key', 'apiKey'].includes(String(key).toLowerCase())) return '[secret omitted]'
