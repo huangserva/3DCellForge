@@ -119,7 +119,9 @@ export function CenterStage({
   const stageStatusText = isCinematicCell
     ? `JS image relief · ${effectiveAutoRotate ? 'Auto orbit' : 'Manual orbit'} · ${effectiveStatusMode}`
     : `${generatedModelUrl ? `${generationProviderLabel} GLB loaded` : generationFailed ? `${generationProviderLabel} failed; source image shown` : referenceImageUrl ? `${generationProviderLabel} ${generation?.status || 'pending'}` : webglAvailable ? 'WebGL live 3D' : 'Fallback image'} · ${effectiveAutoRotate || effectiveProofMode ? 'Auto rotate' : 'Manual orbit'} · ${effectiveStatusMode}`
-  const referenceLabel = isCinematicCell
+  const referenceLabel = language === 'zh'
+    ? (isCinematicCell ? t(language, 'sourceImageForRelief') : `${generationProviderLabel} ${t(language, 'sourceImageFor3d')}`)
+    : isCinematicCell
     ? 'Source image used for browser-side JS depth relief'
     : generatedModelUrl
     ? `Source image used for ${generationProviderLabel} 3D generation`
@@ -251,11 +253,12 @@ export function CenterStage({
       />
       {demoMode && <PresentationMotionField profile={sceneProfile.id} />}
       {demoMode && <DemoShowcaseOverlay cell={cell} quality={quality} referenceImageUrl={referenceImageUrl} motionProfile={motionProfile} sceneProfile={sceneProfile} />}
-      {!demoMode && <ModelQualityCard quality={quality} />}
+      {!demoMode && <ModelQualityCard quality={quality} language={language} />}
       <div className={`cell-viewer ${effectiveViewMode} ${effectiveIsolated ? 'is-isolated' : ''} ${generatedModelUrl ? 'has-glb' : ''} ${webglAvailable ? 'webgl-ready' : ''} ${isCinematicCell ? 'cinematic-viewer' : ''}`}>
         <ViewerErrorBoundary resetKey={viewerResetKey} onError={handleViewerError} fallback={viewerFallback}>
           {isCinematicCell ? (
             <CinematicLayerVisual
+              key={rendererBackend}
               imageUrl={referenceImageUrl}
               selectedOrganelle={selectedOrganelle}
               onSelectOrganelle={setSelectedOrganelle}
@@ -399,19 +402,33 @@ function PresentationMotionField({ profile }) {
   )
 }
 
-function ModelQualityCard({ quality }) {
+function localizeVerdict(verdict, language) {
+  if (language !== 'zh') return verdict
+  const map = {
+    'Demo-ready': t('zh', 'verdictDemoReady'),
+    Solid: t('zh', 'verdictSolid'),
+    Usable: t('zh', 'verdictUsable'),
+    'Needs better source': t('zh', 'verdictNeedsSource'),
+    Failed: t('zh', 'verdictFailed'),
+    'Preview only': t('zh', 'verdictPreviewOnly'),
+    'Waiting for GLB': t('zh', 'verdictWaiting'),
+  }
+  return map[verdict] || verdict
+}
+
+function ModelQualityCard({ quality, language = 'en' }) {
   return (
     <aside className="model-quality-card" aria-label="Model quality score">
       <div className="quality-score">
         <Gauge size={16} />
         <strong>{quality.score}</strong>
-        <span>{quality.verdict}</span>
+        <span>{localizeVerdict(quality.verdict, language)}</span>
       </div>
       <div className="quality-stats">
-        <span><strong>{quality.hasGlb ? 'Yes' : 'No'}</strong><small>GLB</small></span>
-        <span><strong>{quality.loadingMetrics ? '...' : formatBytes(quality.fileBytes)}</strong><small>file</small></span>
-        <span><strong>{quality.loadingMetrics ? '...' : formatNumber(quality.triangleCount)}</strong><small>tris</small></span>
-        <span><strong>{quality.loadingMetrics ? '...' : quality.textureCount}</strong><small>textures</small></span>
+        <span><strong>{quality.hasGlb ? t(language, 'yes') : t(language, 'no')}</strong><small>GLB</small></span>
+        <span><strong>{quality.loadingMetrics ? '...' : formatBytes(quality.fileBytes)}</strong><small>{t(language, 'statFile')}</small></span>
+        <span><strong>{quality.loadingMetrics ? '...' : formatNumber(quality.triangleCount)}</strong><small>{t(language, 'statTris')}</small></span>
+        <span><strong>{quality.loadingMetrics ? '...' : quality.textureCount}</strong><small>{t(language, 'statTextures')}</small></span>
       </div>
     </aside>
   )

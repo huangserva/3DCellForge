@@ -20,11 +20,25 @@ const CATEGORY_LABELS = {
   specimen: 'Organic Specimen',
 }
 
-export function resolveVisionConfig(overrides = {}) {
-  const provider = String(overrides.provider || VISION_PROVIDER || 'openai-compatible').trim()
-  const baseUrl = String(overrides.baseUrl || VISION_API_BASE || 'https://api.openai.com/v1').trim().replace(/\/$/, '')
-  const model = String(overrides.model || VISION_MODEL || 'gpt-4.1-mini').trim()
-  const apiKey = overrides.apiKey !== undefined ? overrides.apiKey : VISION_API_KEY
+export function assertNoClientVisionOverride(payload = {}) {
+  if (!payload || typeof payload !== 'object') return
+
+  const forbiddenFields = ['visionBaseUrl', 'baseUrl', 'apiBase', 'openaiApiBase', 'endpoint', 'visionApiKey', 'apiKey']
+  for (const field of forbiddenFields) {
+    if (payload[field] !== undefined && payload[field] !== null && String(payload[field]).trim() !== '') {
+      throw Object.assign(
+        new Error(`Request-level "${field}" override is not allowed. Configure vision endpoints via server environment variables only.`),
+        { status: 400 },
+      )
+    }
+  }
+}
+
+export function resolveVisionConfig(serverEnv = {}) {
+  const provider = String(serverEnv.provider ?? VISION_PROVIDER ?? 'openai-compatible').trim()
+  const baseUrl = String(serverEnv.baseUrl ?? VISION_API_BASE ?? 'https://api.openai.com/v1').trim().replace(/\/$/, '')
+  const model = String(serverEnv.model ?? VISION_MODEL ?? 'gpt-4.1-mini').trim()
+  const apiKey = serverEnv.apiKey !== undefined ? serverEnv.apiKey : VISION_API_KEY
 
   return {
     provider,
@@ -86,13 +100,12 @@ export function getVisionHealth() {
 }
 
 export async function analyzeAssetImage(payload = {}) {
+  assertNoClientVisionOverride(payload)
+
   const image = parseDataUrl(payload.imageDataUrl)
   const fileName = sanitizeFileName(payload.fileName || `asset-reference.${image.ext}`)
-  const cfg = resolveVisionConfig({
-    provider: payload.visionProvider,
-    baseUrl: payload.visionBaseUrl,
-    model: payload.visionModel,
-  })
+  // Always resolve strictly from server environment variables; never forward server keys to client-supplied URLs
+  const cfg = resolveVisionConfig()
 
   if (!cfg.configured) {
     return unavailableInsight(fileName, cfg, 'VISION_API_KEY / OPENAI_API_KEY is not configured on the backend.')
@@ -241,10 +254,10 @@ function cleanText(value, maxLength) {
   return text.length > maxLength ? `${text.slice(0, maxLength - 1).trim()}…` : text
 }
 
-function sanitizeVisionRaw(raw) {
+export function sanitizeVisionRaw(raw) {
   if (!raw || typeof raw !== 'object') return raw
   return JSON.parse(JSON.stringify(raw, (key, value) => {
-    if (['authorization', 'api_key', 'apiKey'].includes(String(key).toLowerCase())) return '[secret omitted]'
+    if (['authorization', 'api_key', 'apikey'].includes(String(key).toLowerCase())) return '[secret omitted]'
     return value
   }))
 }

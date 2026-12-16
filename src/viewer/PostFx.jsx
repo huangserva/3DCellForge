@@ -1,8 +1,9 @@
-import { Component, useEffect } from 'react'
+import { Component, useCallback, useEffect, useState } from 'react'
 import { useThree } from '@react-three/fiber'
 import { Bloom, EffectComposer, N8AO, ToneMapping } from '@react-three/postprocessing'
 import { ToneMappingMode } from 'postprocessing'
 import * as THREE from 'three'
+import { resolvePostFxActive } from './viewerPresets.js'
 
 class PostFxErrorBoundary extends Component {
   constructor(props) {
@@ -49,9 +50,22 @@ function ToneMappingSync({ active }) {
 
 export function PostFx({ enabled = true, renderQuality = 'balanced', rendererBackend = 'webgl2', resetKey = '' }) {
   const gl = useThree((state) => state.gl)
+  const currentResetKey = `${resetKey}-${renderQuality}`
+  const [failedKey, setFailedKey] = useState('')
   const hasValidContext = Boolean(gl?.getContext?.()?.getContextAttributes?.())
-  // Postprocessing EffectComposer targets WebGL2; bypass cleanly when experimental WebGPU or lost context is active
-  const active = Boolean(enabled) && rendererBackend !== 'webgpu' && hasValidContext
+
+  const handleFallback = useCallback(() => {
+    setFailedKey(currentResetKey)
+  }, [currentResetKey])
+
+  // Postprocessing EffectComposer targets WebGL2; bypass cleanly when WebGPU, lost context, or fallback is active
+  const active = resolvePostFxActive({
+    enabled,
+    rendererBackend,
+    hasValidContext,
+    failedKey,
+    currentResetKey,
+  })
 
   if (!active) {
     return <ToneMappingSync active={false} />
@@ -62,7 +76,7 @@ export function PostFx({ enabled = true, renderQuality = 'balanced', rendererBac
   return (
     <>
       <ToneMappingSync active />
-      <PostFxErrorBoundary resetKey={`${resetKey}-${renderQuality}`}>
+      <PostFxErrorBoundary resetKey={currentResetKey} onFallback={handleFallback}>
         <EffectComposer multisampling={highQuality ? 4 : 0}>
           <N8AO
             aoRadius={0.38}

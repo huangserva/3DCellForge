@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto'
 import { createWriteStream } from 'node:fs'
 import { access, mkdir, readFile, rename, rm, stat, writeFile } from 'node:fs/promises'
 import path from 'node:path'
@@ -69,9 +70,14 @@ export async function saveLocalModel(taskId, modelData, ext = 'glb', options = {
   const targetDir = options.modelDir || LOCAL_MODEL_DIR
   await mkdir(targetDir, { recursive: true })
   const targetPath = path.join(targetDir, `${sanitizeModelId(taskId)}.${ext}`)
-  const tempPath = `${targetPath}.${Date.now()}.tmp`
-  await writeFile(tempPath, finalBuffer)
-  await rename(tempPath, targetPath)
+  const tempPath = `${targetPath}.${Date.now()}.${randomUUID()}.tmp`
+  try {
+    await writeFile(tempPath, finalBuffer)
+    await rename(tempPath, targetPath)
+  } catch (error) {
+    await rm(tempPath, { force: true }).catch(() => {})
+    throw error
+  }
 
   return {
     filePath: targetPath,

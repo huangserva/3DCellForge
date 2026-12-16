@@ -9,12 +9,14 @@ import { saveLocalModel } from '../server/model-store.mjs'
 import { buildFalInput, FAL_MODEL_DEFINITIONS, normalizeFalModelId } from '../server/providers/fal.mjs'
 import { buildRodinTaskSpec } from '../server/providers/rodin.mjs'
 import { buildTripoTaskPayload, normalizeTripoModelVersion } from '../server/providers/tripo.mjs'
-import { buildVisionRequestBody, resolveVisionConfig } from '../server/providers/vision.mjs'
+import { buildVisionRequestBody, analyzeAssetImage, assertNoClientVisionOverride, resolveVisionConfig, sanitizeVisionRaw } from '../server/providers/vision.mjs'
 import { createTaskStore } from '../server/task-store.mjs'
 import { MAX_CUSTOM_MODELS } from '../src/config/appConfig.js'
 import { normalizeSettings } from '../src/domain/settingsSchema.js'
+import { reconcilePersistedTasks, recoverAndResumePersistedTasks } from '../src/domain/taskRecovery.js'
 import { t } from '../src/i18n/messages.js'
 import { cacheModelSceneMetrics, extractSceneMetrics, getCachedModelSceneMetrics, getModelQuality, registerModelFileBytes } from '../src/lib/modelQuality.js'
+import { resolvePostFxActive } from '../src/viewer/viewerPresets.js'
 
 const VALID_PNG_DATA_URL = `data:image/png;base64,${Buffer.alloc(2048, 7).toString('base64')}`
 
@@ -127,6 +129,27 @@ describe('Phase 1: 2026 provider contracts (offline)', () => {
     assert.equal(body.model, 'gemini-2.5-flash')
     assert.equal(body.response_format.type, 'json_object')
   })
+
+  it('rejects client-supplied visionBaseUrl/apiKey overrides to prevent SSRF & key exfiltration (H1/L1)', async () => {
+    assert.throws(
+      () => assertNoClientVisionOverride({ visionBaseUrl: 'https://attacker.example/steal' }),
+      (err) => err.status === 400 && /not allowed/i.test(err.message),
+    )
+    assert.throws(
+      () => assertNoClientVisionOverride({ apiBase: 'http://127.0.0.1:9999' }),
+      (err) => err.status === 400,
+    )
+    await assert.rejects(
+      () => analyzeAssetImage({ imageDataUrl: VALID_PNG_DATA_URL, visionBaseUrl: 'https://evil.example/v1' }),
+      (err) => err.status === 400 && /visionBaseUrl/i.test(err.message),
+    )
+
+    const sanitized = sanitizeVisionRaw({ Authorization: 'Bearer secret', apiKey: 'sk-leak', api_key: 'sk-leak2', safe: 'ok' })
+    assert.equal(sanitized.Authorization, '[secret omitted]')
+    assert.equal(sanitized.apiKey, '[secret omitted]')
+    assert.equal(sanitized.api_key, '[secret omitted]')
+    assert.equal(sanitized.safe, 'ok')
+  })
 })
 
 describe('Phase 1: Task persistence recovery & single-pass scene metrics', () => {
@@ -221,5 +244,61 @@ describe('Phase 1: Task persistence recovery & single-pass scene metrics', () =>
     assert.ok(MAX_CUSTOM_MODELS >= 100)
     assert.equal(t('zh', 'modelLibrary'), '模型库')
     assert.equal(t('en', 'modelLibrary'), 'Model Library')
+  })
+
+  it('synchronously triggers polling on persisted active tasks under React 19 async batching (M1)', async () => {
+    let stateCells = [
+      {
+        id: 'cell-active-1',
+        name: 'Bronze Mask',
+        custom: true,
+        generation: { provider: 'rodin', status: 'processing', taskId: 'rodin-task-99', progress: 10, modelUrl: '' },
+      },
+    ]
+
+    const polled = []
+    const resumedIds = new Set()
+
+    const outcome = await recoverAndResumePersistedTasks({
+      getCurrentCells: () => stateCells,
+      applyCells: (next) => {
+        // Simulate React 19 deferred state commit (async microtask)
+        queueMicrotask(() => { stateCells = next })
+      },
+      updateCellGeneration: (cellId, patchFn) => {
+        stateCells = stateCells.map((cell) => (cell.id === cellId ? { ...cell, generation: patchFn(cell.generation) } : cell))
+      },
+      listTasks: async () => ({
+        tasks: [{ taskId: 'rodin-task-99', provider: 'rodin', status: 'running', progress: 55 }],
+      }),
+      waitForModel: async (taskId, provider, onProgress) => {
+        polled.push({ taskId, provider })
+        onProgress({ status: 'running', progress: 80 })
+        return { status: 'success', modelUrl: '/api/3d/local-model/rodin-task-99.glb', fileBytes: 2_400_000 }
+      },
+      getProviderLabel: () => 'Hyper3D',
+      resumedTaskIds: resumedIds,
+    })
+
+    // Wait a tick for the fire-and-forget waitForModel promise chain to settle
+    await new Promise((resolve) => setTimeout(resolve, 10))
+
+    assert.equal(outcome.resumedCount, 1)
+    assert.equal(polled.length, 1)
+    assert.deepEqual(polled[0], { taskId: 'rodin-task-99', provider: 'rodin' })
+    assert.equal(stateCells[0].generation.status, 'success')
+    assert.equal(stateCells[0].generation.modelUrl, '/api/3d/local-model/rodin-task-99.glb')
+    assert.equal(stateCells[0].generation.fileBytes, 2_400_000)
+
+    // Reconciling directly is pure and does not mutate input array
+    const pure = reconcilePersistedTasks(stateCells, [{ taskId: 'rodin-task-99', status: 'success', modelUrl: '/api/3d/local-model/rodin-task-99.glb', fileBytes: 2_400_000 }])
+    assert.equal(pure.pendingToResume.length, 0)
+  })
+
+  it('disables PostFx cleanly on fallback so native ACES tone mapping is restored (M3)', () => {
+    assert.equal(resolvePostFxActive({ enabled: true, rendererBackend: 'webgl2', hasValidContext: true, failedKey: '', currentResetKey: 'm1-balanced' }), true)
+    assert.equal(resolvePostFxActive({ enabled: true, rendererBackend: 'webgl2', hasValidContext: true, failedKey: 'm1-balanced', currentResetKey: 'm1-balanced' }), false)
+    assert.equal(resolvePostFxActive({ enabled: true, rendererBackend: 'webgl2', hasValidContext: true, failedKey: 'm1-balanced', currentResetKey: 'm2-balanced' }), true)
+    assert.equal(resolvePostFxActive({ enabled: true, rendererBackend: 'webgpu', hasValidContext: true, failedKey: '', currentResetKey: 'm1-balanced' }), false)
   })
 })

@@ -62,6 +62,7 @@ const server = http.createServer(async (request, response) => {
     }
 
     if (request.method === 'GET' && url.pathname === '/api/3d/tasks') {
+      assertLocalDiagnosticsRequest(request)
       const activeOnly = url.searchParams.get('activeOnly') === 'true'
       const tasks = await listPersistedTasks({ activeOnly })
       sendJson(response, 200, { tasks })
@@ -70,7 +71,8 @@ const server = http.createServer(async (request, response) => {
     }
 
     if (request.method === 'DELETE' && url.pathname.startsWith('/api/3d/tasks/')) {
-      const taskId = decodeURIComponent(url.pathname.replace('/api/3d/tasks/', ''))
+      assertLocalDiagnosticsRequest(request)
+      const taskId = decodePathParam(url.pathname.replace('/api/3d/tasks/', ''))
       const deleted = await deletePersistedTask(taskId)
       sendJson(response, 200, { ok: true, deleted, taskId })
       await logEvent('info', 'tasks.delete.success', { requestId, taskId, deleted, durationMs: Date.now() - startedAt })
@@ -78,6 +80,7 @@ const server = http.createServer(async (request, response) => {
     }
 
     if (request.method === 'POST' && url.pathname === '/api/3d/analyze') {
+      assertLocalDiagnosticsRequest(request)
       const payload = await readJsonBody(request)
       await logEvent('info', 'asset.analyze.start', {
         requestId,
@@ -133,7 +136,7 @@ const server = http.createServer(async (request, response) => {
     }
 
     if (request.method === 'GET' && url.pathname.startsWith('/api/3d/status/')) {
-      const taskId = decodeURIComponent(url.pathname.replace('/api/3d/status/', ''))
+      const taskId = decodePathParam(url.pathname.replace('/api/3d/status/', ''))
       const provider = url.searchParams.get('provider') || DEFAULT_GENERATION_PROVIDER
       const task = await getGenerationTask(provider, taskId)
       await upsertPersistedTask({
@@ -262,4 +265,12 @@ function getGenerationTask(provider, taskId) {
   if (provider === 'fal') return getFalTask(taskId)
   if (provider === 'tripo') return getTripoTask(taskId)
   return getRodinTask(taskId)
+}
+
+function decodePathParam(raw) {
+  try {
+    return decodeURIComponent(raw)
+  } catch {
+    throw Object.assign(new Error('Invalid URL-encoded path parameter.'), { status: 400 })
+  }
 }

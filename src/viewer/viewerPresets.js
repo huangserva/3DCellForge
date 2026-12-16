@@ -7,6 +7,17 @@ export function isWebGpuSupported() {
   return typeof navigator !== 'undefined' && Boolean(navigator.gpu)
 }
 
+export function resolvePostFxActive({
+  enabled = true,
+  rendererBackend = 'webgl2',
+  hasValidContext = true,
+  failedKey = '',
+  currentResetKey = '',
+} = {}) {
+  const fallbackActive = Boolean(failedKey) && failedKey === currentResetKey
+  return Boolean(enabled) && rendererBackend !== 'webgpu' && Boolean(hasValidContext) && !fallbackActive
+}
+
 export const ENVIRONMENT_PRESETS = [
   {
     id: 'studio',

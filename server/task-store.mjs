@@ -1,4 +1,5 @@
-import { mkdir, readFile, rename, writeFile } from 'node:fs/promises'
+import { randomUUID } from 'node:crypto'
+import { mkdir, readFile, rename, rm, writeFile } from 'node:fs/promises'
 import path from 'node:path'
 import { TASK_STORE_FILE } from './config.mjs'
 
@@ -21,10 +22,15 @@ export function createTaskStore(storePath = TASK_STORE_FILE) {
   async function writeTasksAtomic(tasks) {
     const dir = path.dirname(storePath)
     await mkdir(dir, { recursive: true })
-    const tempPath = `${storePath}.${process.pid}.${Date.now()}.tmp`
+    const tempPath = `${storePath}.${process.pid}.${Date.now()}.${randomUUID()}.tmp`
     const payload = JSON.stringify({ version: 1, updatedAt: new Date().toISOString(), tasks }, null, 2)
-    await writeFile(tempPath, payload, 'utf8')
-    await rename(tempPath, storePath)
+    try {
+      await writeFile(tempPath, payload, 'utf8')
+      await rename(tempPath, storePath)
+    } catch (error) {
+      await rm(tempPath, { force: true }).catch(() => {})
+      throw error
+    }
   }
 
   function enqueue(operation) {

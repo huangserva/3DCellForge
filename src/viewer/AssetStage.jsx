@@ -1,4 +1,4 @@
-import { Suspense, useEffect, useMemo } from 'react'
+import { Suspense, useCallback, useEffect, useMemo, useState } from 'react'
 import { ContactShadows, useGLTF } from '@react-three/drei'
 import { MeshoptDecoder } from 'three/examples/jsm/libs/meshopt_decoder.module.js'
 import * as THREE from 'three'
@@ -19,17 +19,19 @@ export function GeneratedGlbModel({
   explodeFactor = 0,
   onSelect,
   onSceneMetrics,
+  onModelReady,
 }) {
   const gltf = useGLTF(modelUrl, true, true, configureGltfLoader)
 
-  const { object, scale, metrics } = useMemo(() => {
+  const { object, scale, metrics, createdMaterials } = useMemo(() => {
     const cloned = gltf.scene.clone(true)
     const xrayMode = viewMode === 'layers'
     const focusMode = viewMode === 'focus'
+    const ownedMaterials = []
 
     const prepareMaterial = (sourceMaterial) => {
       if (xrayMode) {
-        return new THREE.MeshBasicMaterial({
+        const wireframeMaterial = new THREE.MeshBasicMaterial({
           color: '#60c8df',
           transparent: true,
           opacity: 0.36,
@@ -37,6 +39,8 @@ export function GeneratedGlbModel({
           depthWrite: false,
           side: THREE.DoubleSide,
         })
+        ownedMaterials.push(wireframeMaterial)
+        return wireframeMaterial
       }
 
       const material = sourceMaterial?.clone
@@ -60,6 +64,7 @@ export function GeneratedGlbModel({
       if (focusMode && 'metalness' in material) material.metalness = Math.max(material.metalness ?? 0, 0.06)
 
       material.needsUpdate = true
+      ownedMaterials.push(material)
       return material
     }
 
@@ -94,14 +99,24 @@ export function GeneratedGlbModel({
       object: cloned,
       scale: 3.25 / longest,
       metrics: computedMetrics,
+      createdMaterials: ownedMaterials,
     }
   }, [clippingPlanes, explodeFactor, gltf.scene, modelUrl, sourceModelUrl, viewMode])
 
+  // Dispose cloned/created materials on unmount or viewMode/model change without touching shared glTF geometries/textures
+  useEffect(() => () => {
+    createdMaterials.forEach((material) => {
+      if (typeof material?.dispose === 'function') material.dispose()
+    })
+  }, [createdMaterials])
+
   useEffect(() => {
+    const resolvedKey = sourceModelUrl || modelUrl
     if (typeof onSceneMetrics === 'function' && metrics) {
-      onSceneMetrics(sourceModelUrl || modelUrl, metrics)
+      onSceneMetrics(resolvedKey, metrics)
     }
-  }, [metrics, modelUrl, onSceneMetrics, sourceModelUrl])
+    onModelReady?.(resolvedKey)
+  }, [metrics, modelUrl, onModelReady, onSceneMetrics, sourceModelUrl])
 
   return (
     <group
@@ -134,8 +149,14 @@ export function AssetStage({
   starterFallback = null,
   splatSlot = null,
 }) {
+  const [bakedModelKey, setBakedModelKey] = useState('')
+  const handleModelReady = useCallback((modelKey) => {
+    setBakedModelKey(modelKey || '')
+  }, [])
+
   const shadowColor = environmentPreset === 'gallery' ? '#070605' : '#5e4e3a'
   const shadowOpacity = environmentPreset === 'gallery' ? 0.56 : 0.36
+  const shadowKey = `${exportName}-${generatedModelUrl || 'starter'}-${bakedModelKey}-${environmentPreset}`
 
   return (
     <>
@@ -153,6 +174,7 @@ export function AssetStage({
               explodeFactor={explodeFactor}
               onSelect={onSelect}
               onSceneMetrics={onSceneMetrics}
+              onModelReady={handleModelReady}
             />
           </Suspense>
         ) : (
@@ -160,6 +182,7 @@ export function AssetStage({
         )}
       </group>
       <ContactShadows
+        key={shadowKey}
         frames={1}
         position={[0, -1.36, 0]}
         opacity={shadowOpacity}

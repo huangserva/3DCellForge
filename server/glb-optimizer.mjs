@@ -16,7 +16,10 @@ async function getNodeIo() {
           'meshopt.decoder': MeshoptDecoder,
           'meshopt.encoder': MeshoptEncoder,
         })
-    })()
+    })().catch((error) => {
+      cachedIoPromise = null
+      throw error
+    })
   }
   return cachedIoPromise
 }

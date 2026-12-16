@@ -28,6 +28,7 @@ import {
 } from './domain/cellCatalog.js'
 import { persistCustomCells } from './domain/cellPersistence.js'
 import { normalizeSettings, normalizeUiState } from './domain/preferences.js'
+import { recoverAndResumePersistedTasks } from './domain/taskRecovery.js'
 import { t } from './i18n/messages.js'
 import { downloadBlob, downloadJson, downloadText, getCanvasImageDataUrl } from './lib/downloads.js'
 import { createImageThumbnailDataUrl, prepareImageForUpload } from './lib/imagePipeline.js'
@@ -139,6 +140,7 @@ function App() {
     const stored = loadStoredValue(SETTINGS_STORAGE_KEY, null) ?? loadStoredValue(LEGACY_SETTINGS_STORAGE_KEY, DEFAULT_SETTINGS)
     return normalizeSettings(stored)
   })
+  const customCellsRef = useRef(customCells)
   const resumedTaskIdsRef = useRef(new Set())
   const [apiHealth, setApiHealth] = useState(null)
   const [serverLogs, setServerLogs] = useState({ entries: [], file: '', size: 0 })
@@ -190,6 +192,7 @@ function App() {
   }, [settings])
 
   useEffect(() => {
+    customCellsRef.current = customCells
     persistCustomCells(customCells)
   }, [customCells])
 
@@ -229,119 +232,33 @@ function App() {
     if (!modelLibraryHydrated) return undefined
     let cancelled = false
 
-    async function recoverPersistedTasks() {
-      try {
-        const { tasks = [] } = await list3dTasks({ activeOnly: false })
-        if (cancelled || !Array.isArray(tasks) || tasks.length === 0) return
-
-        const taskById = new Map(tasks.map((task) => [task.taskId, task]))
-        const pendingToResume = []
-
+    recoverAndResumePersistedTasks({
+      getCurrentCells: () => customCellsRef.current,
+      applyCells: (nextCells) => {
+        customCellsRef.current = nextCells
+        persistCustomCells(nextCells)
+        setCustomCells(nextCells)
+      },
+      updateCellGeneration: (cellId, patchGeneration) => {
         setCustomCells((current) => {
-          let changed = false
-          const next = current.map((cell) => {
-            const taskId = cell.generation?.taskId
-            if (!taskId) return cell
-            const persisted = taskById.get(taskId)
-            if (!persisted) return cell
-
-            const persistedStatus = String(persisted.status || '').toLowerCase()
-            const currentStatus = String(cell.generation?.status || '').toLowerCase()
-            if (['queued', 'pending', 'running', 'processing', 'uploading', 'waiting'].includes(persistedStatus)) {
-              pendingToResume.push({ cellId: cell.id, cellName: cell.name, taskId, provider: persisted.provider || cell.generation?.provider || 'rodin' })
-            }
-
-            if (persistedStatus !== currentStatus || (persisted.modelUrl && persisted.modelUrl !== cell.generation?.modelUrl)) {
-              changed = true
-              return {
-                ...cell,
-                generation: {
-                  ...cell.generation,
-                  status: persistedStatus || cell.generation?.status,
-                  progress: persisted.progress ?? cell.generation?.progress ?? null,
-                  modelUrl: persisted.modelUrl || cell.generation?.modelUrl || '',
-                  rawModelUrl: persisted.rawModelUrl || cell.generation?.rawModelUrl || '',
-                  fileBytes: persisted.fileBytes || cell.generation?.fileBytes || 0,
-                  message: persisted.error || cell.generation?.message || '',
-                },
-              }
-            }
-            return cell
-          })
-
-          if (changed) persistCustomCells(next)
-          return changed ? next : current
+          const next = current.map((cell) => (cell.id === cellId
+            ? { ...cell, generation: patchGeneration(cell.generation || {}) }
+            : cell))
+          customCellsRef.current = next
+          persistCustomCells(next)
+          return next
         })
+      },
+      listTasks: list3dTasks,
+      waitForModel: waitFor3dModel,
+      getProviderLabel,
+      onReady: (item, label) => setToast(`${item.cellName} ${label} 3D model ready`),
+      resumedTaskIds: resumedTaskIdsRef.current,
+      isCancelled: () => cancelled,
+    }).catch(() => {
+      // Offline or API server not started yet; ignore silently
+    })
 
-        for (const item of pendingToResume) {
-          if (resumedTaskIdsRef.current.has(item.taskId)) continue
-          resumedTaskIdsRef.current.add(item.taskId)
-          const label = getProviderLabel(item.provider)
-          waitFor3dModel(item.taskId, item.provider, (status) => {
-            if (cancelled) return
-            setCustomCells((current) => {
-              const next = current.map((cell) => (cell.id === item.cellId
-                ? {
-                    ...cell,
-                    generation: {
-                      ...cell.generation,
-                      status: status.status || 'processing',
-                      progress: status.progress ?? cell.generation?.progress ?? null,
-                      message: status.progress ? `${label} progress ${status.progress}%` : `${label} status: ${status.status || 'processing'}`,
-                    },
-                  }
-                : cell))
-              persistCustomCells(next)
-              return next
-            })
-          })
-            .then((finalStatus) => {
-              if (cancelled) return
-              setCustomCells((current) => {
-                const next = current.map((cell) => (cell.id === item.cellId
-                  ? {
-                      ...cell,
-                      generation: {
-                        ...cell.generation,
-                        status: 'success',
-                        progress: 100,
-                        modelUrl: finalStatus.modelUrl,
-                        rawModelUrl: finalStatus.rawModelUrl || '',
-                        fileBytes: finalStatus.fileBytes || 0,
-                        message: `${label} GLB restored.`,
-                      },
-                    }
-                  : cell))
-                persistCustomCells(next)
-                return next
-              })
-              setToast(`${item.cellName} ${label} 3D model ready`)
-            })
-            .catch((error) => {
-              if (cancelled) return
-              setCustomCells((current) => {
-                const next = current.map((cell) => (cell.id === item.cellId
-                  ? {
-                      ...cell,
-                      generation: {
-                        ...cell.generation,
-                        status: 'failed',
-                        progress: null,
-                        message: error instanceof Error ? error.message : 'Recovered task failed.',
-                      },
-                    }
-                  : cell))
-                persistCustomCells(next)
-                return next
-              })
-            })
-        }
-      } catch {
-        // Offline or API server not started yet; ignore silently
-      }
-    }
-
-    recoverPersistedTasks()
     return () => {
       cancelled = true
     }

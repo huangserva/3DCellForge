@@ -23,7 +23,7 @@ export const FAL_MODEL_DEFINITIONS = [
     imageField: 'input_image_url',
     defaults: { enable_pbr: true },
     supportsSeed: true,
-    supportsMultiView: true,
+    supportsMultiView: false,
   },
   {
     id: 'fal-ai/hyper3d/rodin/v2.5',
@@ -93,9 +93,11 @@ export function getFalHealth() {
 export async function createFalTask(payload) {
   const client = getFalClient()
   const modelId = normalizeFalModelId(payload.modelId || payload.falModelId || FAL_DEFAULT_MODEL)
-  const rawImages = Array.isArray(payload.images) && payload.images.length > 0
+  const modelDef = getFalModelDefinition(modelId)
+  const maxImages = modelDef.supportsMultiView ? 5 : 1
+  const rawImages = (Array.isArray(payload.images) && payload.images.length > 0
     ? payload.images
-    : [payload.imageDataUrl]
+    : [payload.imageDataUrl]).slice(0, maxImages)
 
   const uploadedUrls = []
   for (const dataUrl of rawImages) {
