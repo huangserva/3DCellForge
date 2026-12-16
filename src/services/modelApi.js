@@ -57,6 +57,26 @@ export async function analyzeAssetImage({ imageDataUrl, fileName }) {
   return readApiResponse(response)
 }
 
+export async function create3dSegmentTask({ originalTaskId, modelVersion = 'v2.0-20260430', granularity = 'balanced', splitByConnectivity = true, mode = 'segmentation', partNames = [], cellId = '', cellName = '' }) {
+  const response = await fetch(apiUrl('/api/3d/segment'), {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ originalTaskId, modelVersion, granularity, splitByConnectivity, mode, partNames, cellId, cellName }),
+  })
+
+  return readApiResponse(response)
+}
+
+export async function inspectFourViewQa({ fourViewDataUrl, assetName }) {
+  const response = await fetch(apiUrl('/api/3d/qa-inspect'), {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ fourViewDataUrl, assetName }),
+  })
+
+  return readApiResponse(response)
+}
+
 export async function uploadLocal3dModel(file) {
   const response = await fetch(apiUrl(`/api/3d/local-model?fileName=${encodeURIComponent(file.name)}`), {
     method: 'POST',

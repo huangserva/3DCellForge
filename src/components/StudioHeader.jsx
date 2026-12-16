@@ -1,7 +1,7 @@
-import { BookOpen, Box, ChevronDown, Grid3X3, Library, MonitorPlay, ScrollText, Settings } from 'lucide-react'
+import { BookOpen, Box, ChevronDown, Columns2, Grid3X3, Library, MonitorPlay, ScrollText, Settings } from 'lucide-react'
 import { t } from '../i18n/messages.js'
 
-export function StudioHeader({ activePanel, setActivePanel, demoMode, language = 'en', onToggleDemoMode, onNotify }) {
+export function StudioHeader({ activePanel, setActivePanel, arenaMode = false, demoMode, language = 'en', onToggleArenaMode, onToggleDemoMode, onNotify }) {
   function openPanel(panel) {
     const next = activePanel === panel ? null : panel
     setActivePanel(next)
@@ -39,6 +39,10 @@ export function StudioHeader({ activePanel, setActivePanel, demoMode, language =
         <button type="button" className={activePanel === 'Settings' ? 'active' : ''} onClick={() => openPanel('Settings')}>
           <Settings size={15} />
           {t(language, 'navSettings')}
+        </button>
+        <button type="button" className={arenaMode ? 'active' : ''} onClick={onToggleArenaMode}>
+          <Columns2 size={15} />
+          {t(language, 'navArena')}
         </button>
         <button type="button" className={demoMode ? 'active' : ''} onClick={onToggleDemoMode}>
           <MonitorPlay size={15} />

@@ -1170,9 +1170,20 @@ export function CellScene({
   rendererBackend = 'webgl2',
   presentationMode = false,
   motionProfile = 'specimen',
+  clippingConfig = null,
+  explodeFactor = 0,
+  spatialSplitEnabled = false,
+  selectedPartId = '',
+  hiddenPartIds = null,
+  isolatedPartId = '',
+  orientation = null,
+  language = 'en',
   onSelectOrganelle,
+  onSelectPart,
   onExporterReady = null,
   onSceneMetrics = null,
+  onPartsDetected = null,
+  onStageApiReady = null,
 }) {
   const isPlant = modelCellId === 'plant'
   const presentationRoot = useRef(null)
@@ -1209,9 +1220,20 @@ export function CellScene({
           resolvedModelUrl={generatedModelUrl ? apiUrl(generatedModelUrl) : ''}
           proofMode={proofMode}
           viewMode={viewMode}
+          clippingConfig={clippingConfig}
+          explodeFactor={explodeFactor}
+          spatialSplitEnabled={spatialSplitEnabled}
+          selectedPartId={selectedPartId}
+          hiddenPartIds={hiddenPartIds}
+          isolatedPartId={isolatedPartId}
+          orientation={orientation}
           environmentPreset={environmentPreset}
+          language={language}
           onSelect={onSelectOrganelle}
+          onSelectPart={onSelectPart}
           onSceneMetrics={onSceneMetrics}
+          onPartsDetected={onPartsDetected}
+          onStageApiReady={onStageApiReady}
           starterFallback={starterFallback}
         />
       </group>

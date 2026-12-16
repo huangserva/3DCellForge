@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useState } from 'react'
-import { Box, Camera, CircleDot, Eye, Gauge, Layers3, Move3D, RotateCcw, Upload } from 'lucide-react'
+import { Box, Camera, CircleDot, Eye, Film, Gauge, Grid2x2, Layers3, Move3D, RotateCcw, Scissors, Upload } from 'lucide-react'
 import { getCell, getGeneratedModelUrl, getOrganelleDetail } from '../domain/cellCatalog.js'
 import { t } from '../i18n/messages.js'
 import { getSceneProfile } from '../lib/assetIntelligence.js'
@@ -15,9 +15,12 @@ import {
   getModelQuality,
 } from '../lib/modelQuality.js'
 import { inferMotionProfile } from '../lib/motionProfiles.js'
+import { DEFAULT_ORIENTATION } from '../lib/orientationQa.js'
 import { canUseWebGL } from '../lib/webgl.js'
-import { getProviderLabel } from '../services/modelApi.js'
+import { create3dSegmentTask, getProviderLabel } from '../services/modelApi.js'
 import { CellFallback, CellScene, CinematicLayerVisual, ViewerErrorBoundary } from '../viewer/CellViewer.jsx'
+import { FourViewQaPanel } from './FourViewQaPanel.jsx'
+import { PartsSectionPanel } from './PartsSectionPanel.jsx'
 
 function ViewerControls({ crossSection, setCrossSection, viewMode, setViewMode, supportsPartControls, language, onModeChange }) {
   const modes = [
@@ -79,6 +82,10 @@ export function CenterStage({
   customCells,
   generationHistory = [],
   demoMode = false,
+  orientation = DEFAULT_ORIENTATION,
+  onUpdateOrientation,
+  onOpenVideoExport,
+  onStageApiReady,
   onNotify,
   onExport,
   exportAvailable,
@@ -96,6 +103,51 @@ export function CenterStage({
   const [capturePulse, setCapturePulse] = useState(false)
   const [viewerError, setViewerError] = useState(null)
   const [modelMetrics, setModelMetrics] = useState(null)
+  const [partsPanelOpen, setPartsPanelOpen] = useState(false)
+  const [qaPanelOpen, setQaPanelOpen] = useState(false)
+  const [modelToolState, setModelToolState] = useState({
+    cellId: '',
+    spatialSplitEnabled: false,
+    explodeFactor: 0,
+    selectedPartId: '',
+    hiddenPartIds: [],
+    isolatedPartId: '',
+    clippingConfig: { enabled: false, axis: 'y', position: 0.25, invert: false },
+  })
+  const [detectedPartsState, setDetectedPartsState] = useState({ cellId: '', parts: [], syntheticSplit: false })
+  const [cloudSegmentBusy, setCloudSegmentBusy] = useState(false)
+  const [stageApi, setStageApi] = useState(null)
+
+  const activeToolState = modelToolState.cellId === selectedCell
+    ? modelToolState
+    : {
+        cellId: selectedCell,
+        spatialSplitEnabled: false,
+        explodeFactor: 0,
+        selectedPartId: '',
+        hiddenPartIds: [],
+        isolatedPartId: '',
+        clippingConfig: { enabled: false, axis: 'y', position: 0.25, invert: false },
+      }
+  const { spatialSplitEnabled, explodeFactor, selectedPartId, hiddenPartIds, isolatedPartId, clippingConfig } = activeToolState
+
+  const patchToolState = useCallback((updater) => {
+    setModelToolState((prev) => {
+      const base = prev.cellId === selectedCell
+        ? prev
+        : {
+            cellId: selectedCell,
+            spatialSplitEnabled: false,
+            explodeFactor: 0,
+            selectedPartId: '',
+            hiddenPartIds: [],
+            isolatedPartId: '',
+            clippingConfig: { enabled: false, axis: 'y', position: 0.25, invert: false },
+          }
+      const nextPatch = typeof updater === 'function' ? updater(base) : updater
+      return { ...base, ...nextPatch, cellId: selectedCell }
+    })
+  }, [selectedCell])
   const cell = getCell(selectedCell, customCells)
   const modelCellId = cell.custom ? cell.template : selectedCell
   const referenceImageUrl = cell.custom ? cell.imageUrl || cell.thumbnailUrl || '' : ''
@@ -156,6 +208,54 @@ export function CenterStage({
     })
   }, [generation?.fileBytes])
 
+  const handlePartsDetected = useCallback((parts, syntheticSplit) => {
+    setDetectedPartsState({ cellId: selectedCell, parts: parts || [], syntheticSplit: Boolean(syntheticSplit) })
+  }, [selectedCell])
+
+  const handleStageApiBridge = useCallback((api) => {
+    setStageApi(api)
+    onStageApiReady?.(api)
+  }, [onStageApiReady])
+
+  const detectedParts = detectedPartsState.cellId === selectedCell ? detectedPartsState.parts : []
+  const syntheticSplit = detectedPartsState.cellId === selectedCell ? detectedPartsState.syntheticSplit : false
+
+  const canRunCloudSegment = Boolean(
+    cell.custom &&
+    generation?.provider === 'tripo' &&
+    generation?.taskId &&
+    !cell.reference,
+  )
+
+  async function handleRunCloudSegment() {
+    if (!canRunCloudSegment || cloudSegmentBusy) return
+    setCloudSegmentBusy(true)
+    try {
+      const task = await create3dSegmentTask({
+        originalTaskId: generation.taskId,
+        cellId: cell.id,
+        cellName: cell.name,
+      })
+      onNotify(`Tripo v2.0 segmentation queued: ${String(task.taskId).slice(0, 10)}`)
+    } catch (error) {
+      onNotify(error instanceof Error ? error.message : 'Tripo segmentation unavailable (configure TRIPO_API_KEY).')
+    } finally {
+      setCloudSegmentBusy(false)
+    }
+  }
+
+  function handleToggleHidePart(partId) {
+    patchToolState((prev) => ({
+      hiddenPartIds: prev.hiddenPartIds.includes(partId)
+        ? prev.hiddenPartIds.filter((id) => id !== partId)
+        : [...prev.hiddenPartIds, partId],
+    }))
+  }
+
+  function handleShowAllParts() {
+    patchToolState({ hiddenPartIds: [], isolatedPartId: '', selectedPartId: '' })
+  }
+
   const viewerFallback = (
     <CellFallback
       selectedCell={selectedCell}
@@ -193,6 +293,13 @@ export function CenterStage({
     setHideOthers(false)
     setProofMode(false)
     setViewMode('solid')
+    patchToolState((prev) => ({
+      explodeFactor: 0,
+      clippingConfig: { ...prev.clippingConfig, enabled: false },
+      hiddenPartIds: [],
+      isolatedPartId: '',
+      selectedPartId: '',
+    }))
     setResetNonce((value) => value + 1)
     onNotify('View reset')
   }
@@ -294,9 +401,20 @@ export function CenterStage({
                   rendererBackend={rendererBackend}
                   presentationMode={demoMode}
                   motionProfile={sceneProfile.id}
+                  clippingConfig={demoMode ? null : clippingConfig}
+                  explodeFactor={demoMode ? 0 : explodeFactor}
+                  spatialSplitEnabled={!demoMode && spatialSplitEnabled}
+                  selectedPartId={demoMode ? '' : selectedPartId}
+                  hiddenPartIds={demoMode ? [] : hiddenPartIds}
+                  isolatedPartId={demoMode ? '' : isolatedPartId}
+                  orientation={orientation}
+                  language={language}
                   onSelectOrganelle={setSelectedOrganelle}
+                  onSelectPart={(partId) => patchToolState({ selectedPartId: partId })}
                   onExporterReady={onExporterReady}
                   onSceneMetrics={handleSceneMetrics}
+                  onPartsDetected={handlePartsDetected}
+                  onStageApiReady={handleStageApiBridge}
                 />
               )}
             </>
@@ -331,6 +449,53 @@ export function CenterStage({
           <span>{generatedModelUrl ? 'The saved GLB could not be loaded. Showing the saved source image or fallback model instead.' : activeViewerError}</span>
           {cell.custom && !cell.reference && cell.imageUrl && <button type="button" onClick={() => onRetryGeneration?.(cell.id)}>{t(language, 'retryGeneration')}</button>}
         </div>
+      )}
+      {!demoMode && (
+        <PartsSectionPanel
+          open={partsPanelOpen}
+          hasGlb={Boolean(generatedModelUrl)}
+          parts={detectedParts}
+          syntheticSplit={syntheticSplit}
+          spatialSplitEnabled={spatialSplitEnabled}
+          explodeFactor={explodeFactor}
+          selectedPartId={selectedPartId}
+          hiddenPartIds={hiddenPartIds}
+          isolatedPartId={isolatedPartId}
+          clippingConfig={clippingConfig}
+          canRunCloudSegment={canRunCloudSegment}
+          cloudSegmentBusy={cloudSegmentBusy}
+          language={language}
+          onToggleSpatialSplit={(enabled) => {
+            patchToolState(enabled
+              ? { spatialSplitEnabled: true }
+              : { spatialSplitEnabled: false, explodeFactor: 0, hiddenPartIds: [], isolatedPartId: '', selectedPartId: '' })
+          }}
+          onChangeExplode={(value) => {
+            patchToolState((prev) => ({
+              explodeFactor: value,
+              spatialSplitEnabled: value > 0 ? true : prev.spatialSplitEnabled,
+            }))
+          }}
+          onSelectPart={(partId) => patchToolState({ selectedPartId: partId })}
+          onToggleHidePart={handleToggleHidePart}
+          onToggleIsolatePart={(partId) => patchToolState({ isolatedPartId: partId })}
+          onShowAllParts={handleShowAllParts}
+          onChangeClipping={(nextClip) => patchToolState({ clippingConfig: nextClip })}
+          onRunCloudSegment={handleRunCloudSegment}
+          onClose={() => setPartsPanelOpen(false)}
+        />
+      )}
+      {!demoMode && (
+        <FourViewQaPanel
+          open={qaPanelOpen}
+          assetName={cell.name}
+          orientation={orientation}
+          stageApi={stageApi}
+          language={language}
+          onUpdateOrientation={onUpdateOrientation}
+          onClose={() => setQaPanelOpen(false)}
+          onNotify={onNotify}
+        />
       )}
       <div className="stage-status">
         {stageStatusText}
@@ -373,7 +538,33 @@ export function CenterStage({
           <Box size={14} />
           {t(language, 'inspect')}
         </button>
+        <button
+          type="button"
+          className={partsPanelOpen ? 'active' : ''}
+          onClick={() => {
+            setPartsPanelOpen((v) => !v)
+            setQaPanelOpen(false)
+          }}
+        >
+          <Scissors size={14} />
+          {t(language, 'partsAndCut')}
+        </button>
+        <button
+          type="button"
+          className={qaPanelOpen ? 'active' : ''}
+          onClick={() => {
+            setQaPanelOpen((v) => !v)
+            setPartsPanelOpen(false)
+          }}
+        >
+          <Grid2x2 size={14} />
+          {t(language, 'qaButton')}
+        </button>
         <span />
+        <button type="button" onClick={() => onOpenVideoExport?.()}>
+          <Film size={14} />
+          {t(language, 'exportMp4')}
+        </button>
         <button type="button" onClick={handleScreenshot}>
           <Camera size={14} />
           {t(language, 'screenshot')}

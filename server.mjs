@@ -7,8 +7,8 @@ import { deletePersistedTask, listPersistedTasks, upsertPersistedTask } from './
 import { createFalTask, getFalHealth, getFalTask } from './server/providers/fal.mjs'
 import { createHunyuanTask, getHunyuanHealth, getHunyuanTask } from './server/providers/hunyuan.mjs'
 import { createRodinTask, getRodinHealth, getRodinTask } from './server/providers/rodin.mjs'
-import { createTripoTask, getTripoHealth, getTripoTask } from './server/providers/tripo.mjs'
-import { analyzeAssetImage, getVisionHealth } from './server/providers/vision.mjs'
+import { createTripoSegmentTask, createTripoTask, getTripoHealth, getTripoTask } from './server/providers/tripo.mjs'
+import { analyzeAssetImage, getVisionHealth, inspectFourViewQa } from './server/providers/vision.mjs'
 
 const DEFAULT_GENERATION_PROVIDER = 'rodin'
 
@@ -95,6 +95,60 @@ const server = http.createServer(async (request, response) => {
         configured: insight.configured,
         status: insight.status,
         categoryId: insight.categoryId,
+        durationMs: Date.now() - startedAt,
+      })
+      return
+    }
+
+    if (request.method === 'POST' && url.pathname === '/api/3d/qa-inspect') {
+      assertLocalDiagnosticsRequest(request)
+      const payload = await readJsonBody(request)
+      await logEvent('info', 'asset.qa_inspect.start', {
+        requestId,
+        payload: summarizePayload(payload),
+      })
+      const qa = await inspectFourViewQa(payload)
+      sendJson(response, 200, qa)
+      await logEvent('info', 'asset.qa_inspect.success', {
+        requestId,
+        provider: qa.provider,
+        configured: qa.configured,
+        status: qa.status,
+        completenessScore: qa.completenessScore,
+        durationMs: Date.now() - startedAt,
+      })
+      return
+    }
+
+    if (request.method === 'POST' && url.pathname === '/api/3d/segment') {
+      assertLocalDiagnosticsRequest(request)
+      const payload = await readJsonBody(request)
+      await logEvent('info', 'asset.segment.start', {
+        requestId,
+        originalTaskId: payload.originalTaskId || payload.taskId || '',
+        mode: payload.mode || 'segmentation',
+      })
+      const task = await createTripoSegmentTask(payload)
+      await upsertPersistedTask({
+        taskId: task.taskId,
+        provider: 'tripo',
+        kind: task.kind,
+        originalTaskId: task.originalTaskId,
+        cellId: payload.cellId || '',
+        cellName: payload.cellName || '',
+        modelVersion: task.modelVersion || '',
+        status: task.status || 'queued',
+        progress: 0,
+        modelUrl: '',
+        rawModelUrl: '',
+        fileBytes: 0,
+        error: '',
+      })
+      sendJson(response, 200, task)
+      await logEvent('info', 'asset.segment.success', {
+        requestId,
+        taskId: task.taskId,
+        kind: task.kind,
         durationMs: Date.now() - startedAt,
       })
       return

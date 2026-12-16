@@ -33,6 +33,7 @@ import { t } from './i18n/messages.js'
 import { downloadBlob, downloadJson, downloadText, getCanvasImageDataUrl } from './lib/downloads.js'
 import { createImageThumbnailDataUrl, prepareImageForUpload } from './lib/imagePipeline.js'
 import { listStoredModels, saveStoredModels } from './lib/modelStore.js'
+import { DEFAULT_ORIENTATION, normalizeOrientation } from './lib/orientationQa.js'
 import { deleteProject, listProjects, loadProject, saveProject } from './lib/projectStore.js'
 import { loadStoredValue, storeValue } from './lib/storage.js'
 import {
@@ -52,8 +53,13 @@ import { DetailPanel } from './components/DetailPanel.jsx'
 import { LeftSidebar } from './components/LeftSidebar.jsx'
 import { StatusToast } from './components/StatusToast.jsx'
 import { StudioHeader } from './components/StudioHeader.jsx'
+import { VideoExportModal } from './components/VideoExportModal.jsx'
 import { WorkspaceDrawer } from './components/WorkspaceDrawer.jsx'
+import { ArenaCompareStage } from './viewer/ArenaCompareStage.jsx'
+import { getEnvironmentPreset } from './viewer/viewerPresets.js'
 import './App.css'
+
+const ORIENTATIONS_STORAGE_KEY = 'studio-3d-orientations'
 
 function mergeCustomModelRecords(primary = [], secondary = []) {
   const order = []
@@ -127,6 +133,13 @@ function App() {
   const [activePanel, setActivePanel] = useState(null)
   const [inspectorOpen, setInspectorOpen] = useState(false)
   const [demoMode, setDemoMode] = useState(false)
+  const [arenaMode, setArenaMode] = useState(false)
+  const [arenaLeftId, setArenaLeftId] = useState('tripo-plant-test')
+  const [arenaRightId, setArenaRightId] = useState('tripo-epithelial-test')
+  const [videoExportOpen, setVideoExportOpen] = useState(false)
+  const [orientations, setOrientations] = useState(() => loadStoredValue(ORIENTATIONS_STORAGE_KEY, {}))
+  const [stageApi, setStageApi] = useState(null)
+  const [arenaApi, setArenaApi] = useState(null)
   const [toast, setToast] = useState('3D Model Studio ready')
   const [favoriteKey, setFavoriteKey] = useState(() => initialUiStateRef.current.favoriteKey)
   const [selectedMicroscope, setSelectedMicroscope] = useState(() => initialUiStateRef.current.selectedMicroscope)
@@ -190,6 +203,10 @@ function App() {
   useEffect(() => {
     storeValue(SETTINGS_STORAGE_KEY, settings)
   }, [settings])
+
+  useEffect(() => {
+    storeValue(ORIENTATIONS_STORAGE_KEY, orientations)
+  }, [orientations])
 
   useEffect(() => {
     customCellsRef.current = customCells
@@ -353,12 +370,39 @@ function App() {
     setDemoMode((current) => {
       const next = !current
       if (next) {
+        setArenaMode(false)
         setActivePanel(null)
         setInspectorOpen(false)
       }
       setToast(next ? 'Demo mode enabled' : 'Workbench mode restored')
       return next
     })
+  }
+
+  function toggleArenaMode() {
+    setArenaMode((current) => {
+      const next = !current
+      if (next) {
+        setDemoMode(false)
+        setActivePanel(null)
+        setInspectorOpen(false)
+        const glbCells = allCells.filter((item) => !item.reference && item.generation?.modelUrl)
+        if (glbCells.length >= 2) {
+          setArenaLeftId((prev) => (allCells.some((c) => c.id === prev) ? prev : glbCells[0].id))
+          setArenaRightId((prev) => (allCells.some((c) => c.id === prev) ? prev : glbCells[1].id))
+        }
+      }
+      setToast(next ? '3D Arena comparison opened' : 'Workbench restored')
+      return next
+    })
+  }
+
+  function handleUpdateOrientation(nextOrientation) {
+    const normalized = normalizeOrientation(nextOrientation)
+    setOrientations((current) => ({ ...current, [selectedCell]: normalized }))
+    if (customCells.some((cell) => cell.id === selectedCell)) {
+      updateCustomCell(selectedCell, { orientation: normalized })
+    }
   }
 
   async function handleExport() {
@@ -1138,7 +1182,16 @@ function App() {
   return (
     <main className={settings.compactUi ? 'studio-shell compact-ui' : 'studio-shell'}>
       <motion.div className={demoMode ? 'studio-window workbench-v2 demo-mode' : 'studio-window workbench-v2'} initial={{ opacity: 0, y: 18 }} animate={{ opacity: 1, y: 0 }} transition={{ duration: 0.38 }}>
-        <StudioHeader activePanel={activePanel} setActivePanel={setActivePanel} demoMode={demoMode} language={settings.language} onToggleDemoMode={toggleDemoMode} onNotify={setToast} />
+        <StudioHeader
+          activePanel={activePanel}
+          setActivePanel={setActivePanel}
+          arenaMode={arenaMode}
+          demoMode={demoMode}
+          language={settings.language}
+          onToggleArenaMode={toggleArenaMode}
+          onToggleDemoMode={toggleDemoMode}
+          onNotify={setToast}
+        />
         <WorkspaceDrawer
           activePanel={activePanel}
           selectedCell={selectedCell}
@@ -1201,6 +1254,24 @@ function App() {
             {t(settings.language, 'exitDemo')}
           </button>
         )}
+        {arenaMode ? (
+          <div className="arena-shell">
+            <ArenaCompareStage
+              allCells={allCells}
+              leftId={arenaLeftId}
+              rightId={arenaRightId}
+              onChangeLeft={setArenaLeftId}
+              onChangeRight={setArenaRightId}
+              environmentPreset={settings.environmentPreset}
+              renderQuality={settings.quality}
+              rendererBackend={settings.rendererBackend}
+              language={settings.language}
+              onClose={() => setArenaMode(false)}
+              onOpenExportVideo={() => setVideoExportOpen(true)}
+              onArenaApiReady={setArenaApi}
+            />
+          </div>
+        ) : (
         <div className="studio-workbench-v2">
           <div className="stage-zone">
             <CenterStage
@@ -1218,6 +1289,10 @@ function App() {
               customCells={customCells}
               generationHistory={generationHistory}
               demoMode={demoMode}
+              orientation={orientations[selectedCell] || getCell(selectedCell, customCells)?.orientation || DEFAULT_ORIENTATION}
+              onUpdateOrientation={handleUpdateOrientation}
+              onOpenVideoExport={() => setVideoExportOpen(true)}
+              onStageApiReady={setStageApi}
               onNotify={setToast}
               onExport={handleExport}
               exportAvailable={Boolean(sceneExporter)}
@@ -1289,6 +1364,17 @@ function App() {
             />
           </div>
         </div>
+        )}
+        <VideoExportModal
+          open={videoExportOpen}
+          assetName={arenaMode ? `${getCell(arenaLeftId, customCells).name} vs ${getCell(arenaRightId, customCells).name}` : getCell(selectedCell, customCells).name}
+          defaultPreset={arenaMode ? 'arenaCompare' : 'turntable360'}
+          background={getEnvironmentPreset(settings.environmentPreset).background}
+          stageApi={arenaMode ? arenaApi : stageApi}
+          language={settings.language}
+          onClose={() => setVideoExportOpen(false)}
+          onNotify={setToast}
+        />
       </motion.div>
     </main>
   )

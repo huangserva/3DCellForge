@@ -89,6 +89,133 @@ export function buildVisionRequestBody(imageDataUrl, fileName, model) {
   }
 }
 
+export function buildFourViewQaRequestBody(fourViewDataUrl, assetName, model) {
+  return {
+    model,
+    response_format: { type: 'json_object' },
+    temperature: 0.15,
+    messages: [
+      {
+        role: 'system',
+        content: [
+          'You are a 3D asset QA inspector evaluating a 2x2 four-view render grid (FRONT, RIGHT, BACK, LEFT).',
+          'Return only a compact JSON object with keys:',
+          'completenessScore (0-100), textureIssues (string array, max 5), silhouetteNotes (string),',
+          'recommendedYawDeg (one of -90, 0, 90, 180), recommendedPitchDeg (one of -90, 0, 90), summary (string).',
+          'Recommend yaw/pitch only if the front face is clearly rotated away or the object is tipped sideways/upside-down.',
+        ].join(' '),
+      },
+      {
+        role: 'user',
+        content: [
+          {
+            type: 'text',
+            text: `Inspect 4-view render grid for 3D asset "${assetName || 'Uploaded 3D Model'}". Evaluate back-face completeness, texture seams, and upright/front-facing orientation.`,
+          },
+          {
+            type: 'image_url',
+            image_url: { url: fourViewDataUrl },
+          },
+        ],
+      },
+    ],
+  }
+}
+
+export function normalizeFourViewQaResult(raw = {}, context = {}) {
+  const snapQuarterTurn = (deg) => {
+    const n = Number(deg)
+    if (!Number.isFinite(n)) return 0
+    const snapped = Math.round(n / 90) * 90
+    const mod = ((snapped % 360) + 360) % 360
+    return mod === 270 ? -90 : mod
+  }
+
+  const scoreRaw = Number(raw.completenessScore ?? raw.score)
+  const completenessScore = Number.isFinite(scoreRaw) ? Math.max(0, Math.min(100, Math.round(scoreRaw))) : 75
+  const issues = Array.isArray(raw.textureIssues)
+    ? raw.textureIssues.map((item) => cleanText(item, 140)).filter(Boolean).slice(0, 5)
+    : []
+
+  return {
+    provider: context.provider || 'openai-compatible',
+    model: context.model || '',
+    configured: true,
+    status: 'success',
+    completenessScore,
+    textureIssues: issues,
+    silhouetteNotes: cleanText(raw.silhouetteNotes || raw.notes, 300),
+    recommendedYawDeg: snapQuarterTurn(raw.recommendedYawDeg),
+    recommendedPitchDeg: snapQuarterTurn(raw.recommendedPitchDeg),
+    summary: cleanText(raw.summary || '4-view QA inspection completed.', 320),
+    inspectedAt: new Date().toISOString(),
+  }
+}
+
+export async function inspectFourViewQa(payload = {}) {
+  assertNoClientVisionOverride(payload)
+
+  const image = parseDataUrl(payload.fourViewDataUrl || payload.imageDataUrl)
+  const assetName = sanitizeFileName(payload.assetName || payload.fileName || `asset.${image.ext}`).replace(/\.[^.]+$/, '')
+  const cfg = resolveVisionConfig()
+
+  if (!cfg.configured) {
+    return {
+      provider: cfg.provider,
+      model: cfg.model,
+      configured: false,
+      status: 'unavailable',
+      completenessScore: null,
+      textureIssues: [],
+      silhouetteNotes: '',
+      recommendedYawDeg: 0,
+      recommendedPitchDeg: 0,
+      summary: 'Server VISION_API_KEY is not configured; using offline geometric auto-orientation only.',
+      inspectedAt: new Date().toISOString(),
+    }
+  }
+
+  const endpoint = cfg.baseUrl.endsWith('/chat/completions')
+    ? cfg.baseUrl
+    : `${cfg.baseUrl}/chat/completions`
+
+  let response
+  try {
+    response = await undiciFetch(endpoint, {
+      method: 'POST',
+      ...(OUTBOUND_PROXY_AGENT ? { dispatcher: OUTBOUND_PROXY_AGENT } : {}),
+      headers: {
+        Authorization: `Bearer ${cfg.apiKey}`,
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify(buildFourViewQaRequestBody(payload.fourViewDataUrl || payload.imageDataUrl, assetName, cfg.model)),
+    })
+  } catch (error) {
+    const wrapped = new Error(`Vision 4-view QA network request failed: ${error.message}`)
+    wrapped.detail = { cause: error.cause?.message || error.cause?.code || '', proxy: hasOutboundProxy() }
+    throw wrapped
+  }
+
+  const text = await response.text()
+  let data
+  try {
+    data = text ? JSON.parse(text) : {}
+  } catch {
+    data = { error: { message: text || 'Non-JSON response from vision provider.' } }
+  }
+
+  if (!response.ok || data.error) {
+    const error = new Error(data.error?.message || data.message || `Vision 4-view QA failed with ${response.status}.`)
+    error.status = response.status || 502
+    error.detail = sanitizeVisionRaw(data)
+    throw error
+  }
+
+  const content = data?.choices?.[0]?.message?.content || ''
+  const parsed = extractJsonObject(content)
+  return normalizeFourViewQaResult(parsed, { provider: cfg.provider, model: cfg.model })
+}
+
 export function getVisionHealth() {
   const cfg = resolveVisionConfig()
   return {
