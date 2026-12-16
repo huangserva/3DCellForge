@@ -189,6 +189,7 @@ function ArenaDualRenderer({
   const { gl, camera, size } = useThree()
   const controlsRef = useRef(null)
   const curtainOverrideRef = useRef(null)
+  const modeOverrideRef = useRef(null)
 
   const leftScene = useMemo(() => new THREE.Scene(), [])
   const rightScene = useMemo(() => new THREE.Scene(), [])
@@ -207,7 +208,7 @@ function ArenaDualRenderer({
     }
   }, [camera, resetNonce])
 
-  const renderDualPass = useCallback((activeCurtain) => {
+  const renderDualPass = useCallback((activeCurtain, modeOverride = null) => {
     renderDualScenePass({
       gl,
       camera,
@@ -215,14 +216,14 @@ function ArenaDualRenderer({
       rightScene,
       width: size.width,
       height: size.height,
-      compareMode,
+      compareMode: modeOverride || compareMode,
       activeCurtain,
     })
   }, [camera, compareMode, gl, leftScene, rightScene, size.height, size.width])
 
   useFrame(() => {
     const activeCurtain = curtainOverrideRef.current !== null ? curtainOverrideRef.current : curtainRatio
-    renderDualPass(activeCurtain)
+    renderDualPass(activeCurtain, modeOverrideRef.current)
   }, 1)
 
   useEffect(() => {
@@ -236,13 +237,17 @@ function ArenaDualRenderer({
       }),
       restoreCameraState: (saved) => {
         curtainOverrideRef.current = null
-        if (!saved) return
+        modeOverrideRef.current = null
+        if (!saved) {
+          renderDualPass(curtainRatio, null)
+          return
+        }
         camera.position.fromArray(saved.position)
         camera.quaternion.fromArray(saved.quaternion)
         camera.fov = saved.fov
         camera.updateProjectionMatrix()
         camera.updateMatrixWorld(true)
-        renderDualPass(curtainRatio)
+        renderDualPass(curtainRatio, null)
       },
       renderDeterministicFrame: (frameState) => {
         if (Array.isArray(frameState?.cameraPosition)) {
@@ -251,14 +256,18 @@ function ArenaDualRenderer({
         const target = Array.isArray(frameState?.cameraTarget) ? frameState.cameraTarget : [0, 0, 0]
         camera.lookAt(target[0], target[1], target[2])
         camera.updateMatrixWorld(true)
-        const ratio = Number.isFinite(frameState?.curtainRatio) ? frameState.curtainRatio : curtainRatio
+        const hasCurtainTrack = Number.isFinite(frameState?.curtainRatio)
+        const ratio = hasCurtainTrack ? frameState.curtainRatio : curtainRatio
+        const modeOverride = hasCurtainTrack ? 'curtain' : null
         curtainOverrideRef.current = ratio
-        renderDualPass(ratio)
+        modeOverrideRef.current = modeOverride
+        renderDualPass(ratio, modeOverride)
       },
     }
     onArenaApiReady(api)
     return () => {
       curtainOverrideRef.current = null
+      modeOverrideRef.current = null
       onArenaApiReady(null)
     }
   }, [camera, curtainRatio, gl, onArenaApiReady, renderDualPass])
@@ -448,6 +457,7 @@ export function ArenaCompareStage({
 
       <div className="arena-viewport-shell" ref={viewportRef}>
         <RendererHost
+          key={rendererBackend}
           className="arena-canvas"
           camera={{ position: [0, 0.2, 5.95], fov: 35 }}
           renderQuality={renderQuality}

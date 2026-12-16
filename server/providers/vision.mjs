@@ -152,6 +152,16 @@ export function normalizeFourViewQaResult(raw = {}, context = {}) {
   }
 }
 
+export function shouldUseProxyForVisionUrl(urlString) {
+  try {
+    const parsed = new URL(String(urlString || ''))
+    const host = parsed.hostname.toLowerCase()
+    return !['localhost', '127.0.0.1', '::1', '[::1]'].includes(host)
+  } catch {
+    return true
+  }
+}
+
 export async function inspectFourViewQa(payload = {}) {
   assertNoClientVisionOverride(payload)
 
@@ -183,7 +193,7 @@ export async function inspectFourViewQa(payload = {}) {
   try {
     response = await undiciFetch(endpoint, {
       method: 'POST',
-      ...(OUTBOUND_PROXY_AGENT ? { dispatcher: OUTBOUND_PROXY_AGENT } : {}),
+      ...(OUTBOUND_PROXY_AGENT && shouldUseProxyForVisionUrl(endpoint) ? { dispatcher: OUTBOUND_PROXY_AGENT } : {}),
       headers: {
         Authorization: `Bearer ${cfg.apiKey}`,
         'Content-Type': 'application/json',
@@ -297,7 +307,7 @@ async function openAiCompatibleVisionRequest(imageDataUrl, fileName, cfg) {
   try {
     response = await undiciFetch(endpoint, {
       method: 'POST',
-      ...(OUTBOUND_PROXY_AGENT ? { dispatcher: OUTBOUND_PROXY_AGENT } : {}),
+      ...(OUTBOUND_PROXY_AGENT && shouldUseProxyForVisionUrl(endpoint) ? { dispatcher: OUTBOUND_PROXY_AGENT } : {}),
       headers: {
         Authorization: `Bearer ${cfg.apiKey}`,
         'Content-Type': 'application/json',

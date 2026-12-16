@@ -1,11 +1,12 @@
-import { useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { CheckCircle2, Compass, Download, Grid2x2, Loader2, RotateCcw, Sparkles, X } from 'lucide-react'
 import { t } from '../i18n/messages.js'
-import { DEFAULT_ORIENTATION, normalizeOrientation } from '../lib/orientationQa.js'
+import { DEFAULT_ORIENTATION, isStaleQaResponse, normalizeOrientation } from '../lib/orientationQa.js'
 import { inspectFourViewQa } from '../services/modelApi.js'
 
 export function FourViewQaPanel({
   open,
+  assetKey = '',
   assetName = '3D Asset',
   orientation = DEFAULT_ORIENTATION,
   stageApi,
@@ -18,6 +19,24 @@ export function FourViewQaPanel({
   const [geoReport, setGeoReport] = useState(null)
   const [visionReport, setVisionReport] = useState(null)
   const [visionLoading, setVisionLoading] = useState(false)
+  const mountedRef = useRef(true)
+  const activeAssetKeyRef = useRef(assetKey)
+  const requestIdRef = useRef(0)
+  const visionAbortRef = useRef(null)
+
+  useEffect(() => {
+    activeAssetKeyRef.current = assetKey
+  }, [assetKey])
+
+  useEffect(() => {
+    mountedRef.current = true
+    return () => {
+      mountedRef.current = false
+      requestIdRef.current += 1
+      visionAbortRef.current?.abort()
+      visionAbortRef.current = null
+    }
+  }, [])
 
   if (!open) return null
 
@@ -30,7 +49,7 @@ export function FourViewQaPanel({
     }
     try {
       const captured = stageApi.captureFourViewGrid()
-      setFourView(captured)
+      setFourView({ ...captured, assetKey })
       onNotify?.(t(language, 'qaCapturedToast'))
     } catch (error) {
       onNotify?.(error instanceof Error ? error.message : '4-view capture failed.')
@@ -55,24 +74,59 @@ export function FourViewQaPanel({
   }
 
   async function handleRunVisionQa() {
-    let grid = fourView
+    const requestAssetKey = assetKey
+    let grid = fourView?.assetKey === requestAssetKey ? fourView : null
     if (!grid) {
       if (!stageApi?.captureFourViewGrid) return
-      grid = stageApi.captureFourViewGrid()
+      const captured = stageApi.captureFourViewGrid()
+      grid = { ...captured, assetKey: requestAssetKey }
       setFourView(grid)
     }
 
+    visionAbortRef.current?.abort()
+    const controller = new AbortController()
+    visionAbortRef.current = controller
+    const requestId = requestIdRef.current + 1
+    requestIdRef.current = requestId
     setVisionLoading(true)
+
     try {
-      const result = await inspectFourViewQa({ fourViewDataUrl: grid.dataUrl, assetName })
+      const result = await inspectFourViewQa({
+        fourViewDataUrl: grid.dataUrl,
+        assetName,
+        signal: controller.signal,
+      })
+      if (isStaleQaResponse({
+        mounted: mountedRef.current,
+        aborted: controller.signal.aborted,
+        activeRequestId: requestIdRef.current,
+        requestId,
+        activeAssetKey: activeAssetKeyRef.current,
+        requestAssetKey,
+      })) {
+        return
+      }
       setVisionReport(result)
       onNotify?.(result.configured ? t(language, 'qaVisionDoneToast') : t(language, 'qaVisionUnavailable'))
     } catch (error) {
+      if (error?.name === 'AbortError' || isStaleQaResponse({
+        mounted: mountedRef.current,
+        aborted: controller.signal.aborted,
+        activeRequestId: requestIdRef.current,
+        requestId,
+        activeAssetKey: activeAssetKeyRef.current,
+        requestAssetKey,
+      })) {
+        return
+      }
       const message = error instanceof Error ? error.message : 'Vision QA failed.'
       setVisionReport({ configured: false, status: 'error', summary: message, textureIssues: [] })
       onNotify?.(message)
     } finally {
-      setVisionLoading(false)
+      if (mountedRef.current && requestIdRef.current === requestId) {
+        visionAbortRef.current = null
+        setVisionLoading(false)
+      }
     }
   }
 

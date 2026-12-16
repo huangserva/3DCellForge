@@ -17,7 +17,7 @@ import {
 import { inferMotionProfile } from '../lib/motionProfiles.js'
 import { DEFAULT_ORIENTATION } from '../lib/orientationQa.js'
 import { canUseWebGL } from '../lib/webgl.js'
-import { create3dSegmentTask, getProviderLabel } from '../services/modelApi.js'
+import { create3dSegmentTask, getProviderLabel, waitFor3dModel } from '../services/modelApi.js'
 import { CellFallback, CellScene, CinematicLayerVisual, ViewerErrorBoundary } from '../viewer/CellViewer.jsx'
 import { FourViewQaPanel } from './FourViewQaPanel.jsx'
 import { PartsSectionPanel } from './PartsSectionPanel.jsx'
@@ -86,6 +86,7 @@ export function CenterStage({
   onUpdateOrientation,
   onOpenVideoExport,
   onStageApiReady,
+  onSegmentedModelReady,
   onNotify,
   onExport,
   exportAvailable,
@@ -217,6 +218,10 @@ export function CenterStage({
     onStageApiReady?.(api)
   }, [onStageApiReady])
 
+  const handleEnsureSpatialSplit = useCallback(() => {
+    patchToolState({ spatialSplitEnabled: true })
+  }, [patchToolState])
+
   const detectedParts = detectedPartsState.cellId === selectedCell ? detectedPartsState.parts : []
   const syntheticSplit = detectedPartsState.cellId === selectedCell ? detectedPartsState.syntheticSplit : false
 
@@ -229,14 +234,28 @@ export function CenterStage({
 
   async function handleRunCloudSegment() {
     if (!canRunCloudSegment || cloudSegmentBusy) return
+    const targetCellId = cell.id
+    const targetCellName = cell.name
     setCloudSegmentBusy(true)
     try {
       const task = await create3dSegmentTask({
         originalTaskId: generation.taskId,
-        cellId: cell.id,
-        cellName: cell.name,
+        cellId: targetCellId,
+        cellName: targetCellName,
       })
       onNotify(`Tripo v2.0 segmentation queued: ${String(task.taskId).slice(0, 10)}`)
+      const completed = await waitFor3dModel('tripo', task.taskId, (status) => {
+        if (status?.message) onNotify(status.message)
+      })
+      if (completed?.modelUrl) {
+        onSegmentedModelReady?.(targetCellId, {
+          taskId: task.taskId,
+          modelUrl: completed.modelUrl,
+          fileBytes: completed.fileBytes,
+        })
+        patchToolState({ spatialSplitEnabled: false, explodeFactor: 0, hiddenPartIds: [], isolatedPartId: '', selectedPartId: '' })
+        onNotify(`Tripo v2.0 segmented GLB ready for ${targetCellName}`)
+      }
     } catch (error) {
       onNotify(error instanceof Error ? error.message : 'Tripo segmentation unavailable (configure TRIPO_API_KEY).')
     } finally {
@@ -414,6 +433,7 @@ export function CenterStage({
                   onExporterReady={onExporterReady}
                   onSceneMetrics={handleSceneMetrics}
                   onPartsDetected={handlePartsDetected}
+                  onEnsureSpatialSplit={handleEnsureSpatialSplit}
                   onStageApiReady={handleStageApiBridge}
                 />
               )}
@@ -487,7 +507,9 @@ export function CenterStage({
       )}
       {!demoMode && (
         <FourViewQaPanel
+          key={selectedCell}
           open={qaPanelOpen}
+          assetKey={selectedCell}
           assetName={cell.name}
           orientation={orientation}
           stageApi={stageApi}

@@ -67,11 +67,12 @@ export async function create3dSegmentTask({ originalTaskId, modelVersion = 'v2.0
   return readApiResponse(response)
 }
 
-export async function inspectFourViewQa({ fourViewDataUrl, assetName }) {
+export async function inspectFourViewQa({ fourViewDataUrl, assetName, signal }) {
   const response = await fetch(apiUrl('/api/3d/qa-inspect'), {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ fourViewDataUrl, assetName }),
+    ...(signal ? { signal } : {}),
   })
 
   return readApiResponse(response)

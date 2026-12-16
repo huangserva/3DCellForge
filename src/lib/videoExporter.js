@@ -101,6 +101,10 @@ export async function exportDeterministicMp4({
   const plan = resolveVideoExportPlan({ resolution, fps, durationSec, preset })
   const savedCamera = stageApi.getCameraState?.()
 
+  if (typeof stageApi.prepareForPreset === 'function') {
+    await stageApi.prepareForPreset(plan.preset)
+  }
+
   const exportCanvas = document.createElement('canvas')
   exportCanvas.width = plan.width
   exportCanvas.height = plan.height

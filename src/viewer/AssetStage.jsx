@@ -5,7 +5,14 @@ import { MeshoptDecoder } from 'three/examples/jsm/libs/meshopt_decoder.module.j
 import * as THREE from 'three'
 import { extractSceneMetrics, getKnownModelFileBytes } from '../lib/modelQuality.js'
 import { captureFourViewComposite, computeGeometricAutoOrientation, orientationToRadians, sampleObjectVertices } from '../lib/orientationQa.js'
-import { applyExplodeOffset, createClippingPlane, prepareSceneParts } from '../lib/partSegmentation.js'
+import {
+  applyExplodeOffset,
+  applyLiveMaterialStyling,
+  countObjectMeshes,
+  createClippingPlane,
+  EXPLODE_MAX_DISTANCE,
+  prepareSceneParts,
+} from '../lib/partSegmentation.js'
 
 function configureGltfLoader(loader) {
   if (typeof loader?.setMeshoptDecoder === 'function') {
@@ -86,11 +93,15 @@ export function GeneratedGlbModel({
 
   useEffect(() => {
     setRendererLocalClipping(gl, clippingEnabled)
+    return () => {
+      setRendererLocalClipping(gl, false)
+    }
   }, [clippingEnabled, gl])
 
   const clippingPlane = useMemo(() => createClippingPlane(clippingConfig), [clippingConfig])
 
-  // Build normalized scene + optional spatial split + cloned materials; cleanly dispose on any dependency change/unmount
+  // Build normalized scene + optional spatial split + cloned materials ONCE per (model, spatialSplit, viewMode).
+  // Live clipping plane drags and part selection highlights are updated in-place in a separate effect (0 geometry rebuilds).
   const { object, scale, metrics, parts, syntheticSplit, createdMaterials, createdGeometries } = useMemo(() => {
     const cloned = gltf.scene.clone(true)
     const xrayMode = viewMode === 'layers'
@@ -107,20 +118,16 @@ export function GeneratedGlbModel({
       spatialSplitSingleMesh: shouldSpatialSplit,
     })
 
-    const prepareMaterial = (sourceMaterial, meshPartId, meshPartColor) => {
+    const prepareMaterial = (sourceMaterial) => {
       if (xrayMode) {
         const wireframeMaterial = new THREE.MeshBasicMaterial({
-          color: meshPartId && meshPartId === selectedPartId ? '#f59e0b' : '#60c8df',
+          color: '#60c8df',
           transparent: true,
-          opacity: meshPartId && meshPartId === selectedPartId ? 0.8 : 0.36,
+          opacity: 0.36,
           wireframe: true,
           depthWrite: false,
           side: THREE.DoubleSide,
         })
-        if (clippingPlane) {
-          wireframeMaterial.clippingPlanes = [clippingPlane]
-          wireframeMaterial.clipShadows = true
-        }
         ownedMaterials.push(wireframeMaterial)
         return wireframeMaterial
       }
@@ -132,20 +139,12 @@ export function GeneratedGlbModel({
       material.side = THREE.DoubleSide
       material.envMapIntensity = Math.max(material.envMapIntensity || 0, focusMode ? 1.6 : 1.32)
 
-      if (clippingPlane) {
-        material.clippingPlanes = [clippingPlane]
-        material.clipShadows = true
-      } else {
-        material.clippingPlanes = []
-      }
-
-      const isSelectedPart = Boolean(selectedPartId) && meshPartId === selectedPartId
-      if (isSelectedPart && 'emissive' in material) {
-        material.emissive = new THREE.Color(meshPartColor || '#38bdf8')
-        material.emissiveIntensity = Math.max(material.emissiveIntensity || 0, 0.38)
-      } else if (focusMode && 'emissive' in material) {
-        material.emissive = new THREE.Color('#12384d')
-        material.emissiveIntensity = Math.max(material.emissiveIntensity || 0, 0.12)
+      if ('emissive' in material && material.emissive) {
+        material.userData = {
+          ...material.userData,
+          __baseEmissiveHex: material.emissive.getHex(),
+          __baseEmissiveIntensity: material.emissiveIntensity || 0,
+        }
       }
 
       if (focusMode && 'roughness' in material) material.roughness = Math.min(material.roughness ?? 0.48, 0.34)
@@ -161,12 +160,10 @@ export function GeneratedGlbModel({
       node.castShadow = true
       node.receiveShadow = true
       node.renderOrder = xrayMode ? 6 : 0
-      const partId = node.userData?.semanticPart || ''
-      const partColor = node.userData?.partColor || ''
       if (node.material) {
         node.material = Array.isArray(node.material)
-          ? node.material.map((material) => prepareMaterial(material, partId, partColor))
-          : prepareMaterial(node.material, partId, partColor)
+          ? node.material.map((material) => prepareMaterial(material))
+          : prepareMaterial(node.material)
       }
     })
 
@@ -181,7 +178,20 @@ export function GeneratedGlbModel({
       createdMaterials: ownedMaterials,
       createdGeometries: splitGeos,
     }
-  }, [clippingPlane, gltf.scene, modelUrl, selectedPartId, shouldSpatialSplit, sourceModelUrl, viewMode])
+  }, [gltf.scene, modelUrl, shouldSpatialSplit, sourceModelUrl, viewMode])
+
+  // Apply live clipping plane & part highlight in-place on cloned materials without rebuilding geometries (M1)
+  useEffect(() => {
+    applyLiveMaterialStyling(object, { viewMode, clippingPlane, selectedPartId })
+  }, [clippingPlane, object, selectedPartId, viewMode])
+
+  // Track active GLB scene root for automation/export and clear ref immediately on unmount or model switch (M2)
+  useEffect(() => {
+    onObjectReady?.(object)
+    return () => {
+      onObjectReady?.(null)
+    }
+  }, [object, onObjectReady])
 
   // Apply non-destructive per-part visibility & radial explode offsets without rebuilding geometries
   useEffect(() => {
@@ -195,9 +205,8 @@ export function GeneratedGlbModel({
         node.visible = !hiddenSet.has(partId)
       }
     })
-    applyExplodeOffset(object, explodeFactor, 0.5)
-    onObjectReady?.(object)
-  }, [explodeFactor, hiddenPartIds, isolatedPartId, object, onObjectReady])
+    applyExplodeOffset(object, explodeFactor, EXPLODE_MAX_DISTANCE)
+  }, [explodeFactor, hiddenPartIds, isolatedPartId, object])
 
   // Dispose cloned materials & synthetic split geometries on unmount or dependency rebuild
   useEffect(() => () => {
@@ -240,8 +249,20 @@ export function GeneratedGlbModel({
   )
 }
 
-function StageAutomationBridge({ exportRootRef, glbObjectRef, onStageApiReady, language = 'en' }) {
+function StageAutomationBridge({
+  exportRootRef,
+  glbObjectRef,
+  explodeFactor = 0,
+  onEnsureSpatialSplit = null,
+  onStageApiReady,
+  language = 'en',
+}) {
   const { gl, scene, camera } = useThree()
+  const explodeFactorRef = useRef(explodeFactor)
+
+  useEffect(() => {
+    explodeFactorRef.current = explodeFactor
+  }, [explodeFactor])
 
   useEffect(() => {
     if (typeof onStageApiReady !== 'function') return undefined
@@ -252,9 +273,37 @@ function StageAutomationBridge({ exportRootRef, glbObjectRef, onStageApiReady, l
         position: camera.position.toArray(),
         quaternion: camera.quaternion.toArray(),
         fov: camera.fov,
+        explodeFactor: explodeFactorRef.current,
       }),
+      prepareForPreset: async (presetName) => {
+        if (presetName !== 'explodeDemo') return
+        if (!glbObjectRef?.current) return
+        if (countObjectMeshes(glbObjectRef.current) > 1) return
+        if (typeof onEnsureSpatialSplit !== 'function') return
+        onEnsureSpatialSplit()
+        const deadline = Date.now() + 1500
+        while (Date.now() < deadline) {
+          await new Promise((resolve) => {
+            if (typeof globalThis.requestAnimationFrame === 'function') {
+              globalThis.requestAnimationFrame(() => resolve())
+            } else {
+              globalThis.setTimeout(resolve, 16)
+            }
+          })
+          if (glbObjectRef?.current && countObjectMeshes(glbObjectRef.current) > 1) {
+            break
+          }
+        }
+      },
       restoreCameraState: (saved) => {
-        if (!saved) return
+        if (glbObjectRef?.current) {
+          const restoredExplode = Number.isFinite(saved?.explodeFactor) ? saved.explodeFactor : explodeFactorRef.current
+          applyExplodeOffset(glbObjectRef.current, restoredExplode, EXPLODE_MAX_DISTANCE)
+        }
+        if (!saved) {
+          gl.render(scene, camera)
+          return
+        }
         camera.position.fromArray(saved.position)
         camera.quaternion.fromArray(saved.quaternion)
         if (Number.isFinite(saved.fov)) {
@@ -274,7 +323,7 @@ function StageAutomationBridge({ exportRootRef, glbObjectRef, onStageApiReady, l
         camera.updateMatrixWorld(true)
 
         if (glbObjectRef?.current && Number.isFinite(frameState.explodeFactor)) {
-          applyExplodeOffset(glbObjectRef.current, frameState.explodeFactor, 0.72)
+          applyExplodeOffset(glbObjectRef.current, frameState.explodeFactor, EXPLODE_MAX_DISTANCE)
         }
 
         const prevLocalClip = gl.localClippingEnabled
@@ -317,7 +366,7 @@ function StageAutomationBridge({ exportRootRef, glbObjectRef, onStageApiReady, l
 
     onStageApiReady(api)
     return () => onStageApiReady(null)
-  }, [camera, exportRootRef, gl, glbObjectRef, language, onStageApiReady, scene])
+  }, [camera, exportRootRef, gl, glbObjectRef, language, onEnsureSpatialSplit, onStageApiReady, scene])
 
   return null
 }
@@ -343,6 +392,7 @@ export function AssetStage({
   onSelectPart,
   onSceneMetrics,
   onPartsDetected,
+  onEnsureSpatialSplit = null,
   onStageApiReady,
   starterFallback = null,
   splatSlot = null,
@@ -395,6 +445,8 @@ export function AssetStage({
       <StageAutomationBridge
         exportRootRef={exportRootRef}
         glbObjectRef={glbObjectRef}
+        explodeFactor={explodeFactor}
+        onEnsureSpatialSplit={onEnsureSpatialSplit}
         onStageApiReady={onStageApiReady}
         language={language}
       />

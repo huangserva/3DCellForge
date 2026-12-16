@@ -1012,6 +1012,12 @@ function App() {
     setCompareCell(getCellProfile('plant', []).compareTarget)
     setActivePanel(null)
     setInspectorOpen(false)
+    setOrientations({})
+    try {
+      window.localStorage.removeItem(ORIENTATIONS_STORAGE_KEY)
+    } catch {
+      // Ignore storage failures
+    }
     setToast('Workspace reset')
   }
 
@@ -1173,6 +1179,20 @@ function App() {
     setToast('Provider compare finished')
   }
 
+  function handleSegmentedModelReady(cellId, segmented) {
+    if (!cellId || !segmented?.modelUrl) return
+    updateCustomCell(cellId, (cell) => ({
+      generation: {
+        ...cell.generation,
+        modelUrl: segmented.modelUrl,
+        segmentedTaskId: segmented.taskId || cell.generation?.segmentedTaskId,
+        fileBytes: segmented.fileBytes || cell.generation?.fileBytes,
+        status: 'success',
+        message: 'Tripo v2.0 semantic segmentation ready.',
+      },
+    }))
+  }
+
   function handleOpenCompare(cellId) {
     setCompareCell(cellId)
     setActivePanel('Compare')
@@ -1293,6 +1313,7 @@ function App() {
               onUpdateOrientation={handleUpdateOrientation}
               onOpenVideoExport={() => setVideoExportOpen(true)}
               onStageApiReady={setStageApi}
+              onSegmentedModelReady={handleSegmentedModelReady}
               onNotify={setToast}
               onExport={handleExport}
               exportAvailable={Boolean(sceneExporter)}
@@ -1366,6 +1387,7 @@ function App() {
         </div>
         )}
         <VideoExportModal
+          key={`${arenaMode ? 'arena' : 'stage'}-${videoExportOpen ? 'open' : 'closed'}`}
           open={videoExportOpen}
           assetName={arenaMode ? `${getCell(arenaLeftId, customCells).name} vs ${getCell(arenaRightId, customCells).name}` : getCell(selectedCell, customCells).name}
           defaultPreset={arenaMode ? 'arenaCompare' : 'turntable360'}

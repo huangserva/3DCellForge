@@ -1,12 +1,22 @@
 import { describe, it } from 'node:test'
 import assert from 'node:assert/strict'
+import { readFileSync } from 'node:fs'
+import path from 'node:path'
 import * as THREE from 'three'
 
 import { buildTripoPartCompletionPayload, buildTripoSegmentPayload, normalizeTripoSegmentationModel } from '../server/providers/tripo.mjs'
-import { buildFourViewQaRequestBody, inspectFourViewQa, normalizeFourViewQaResult } from '../server/providers/vision.mjs'
+import { buildFourViewQaRequestBody, inspectFourViewQa, normalizeFourViewQaResult, shouldUseProxyForVisionUrl } from '../server/providers/vision.mjs'
 import { t } from '../src/i18n/messages.js'
-import { computeGeometricAutoOrientation, normalizeOrientation, orientationToRadians } from '../src/lib/orientationQa.js'
-import { applyExplodeOffset, buildSpatialSplitParts, createClippingPlane, prepareSceneParts } from '../src/lib/partSegmentation.js'
+import { computeGeometricAutoOrientation, isStaleQaResponse, normalizeOrientation, orientationToRadians } from '../src/lib/orientationQa.js'
+import {
+  applyExplodeOffset,
+  applyLiveMaterialStyling,
+  buildSpatialSplitParts,
+  countObjectMeshes,
+  createClippingPlane,
+  EXPLODE_MAX_DISTANCE,
+  prepareSceneParts,
+} from '../src/lib/partSegmentation.js'
 import { exportDeterministicMp4, isWebCodecsMp4Supported, resolveVideoExportPlan } from '../src/lib/videoExporter.js'
 import { evaluateMotion, MOTION_PRESET_OPTIONS } from '../src/viewer/evaluateMotion.js'
 
@@ -200,5 +210,178 @@ describe('Phase 2: 4-View QA, Auto-Orientation & SSRF Protection', () => {
       assert.ok(t('en', key).length > 0)
       assert.ok(t('zh', key).length > 0)
     }
+  })
+})
+
+describe('Phase 2 Review Regressions (M1, M2, M3 & L1–L5)', () => {
+  it('M1: updates clipping planes and part selection highlight in-place with zero geometry or material rebuild', () => {
+    const group = new THREE.Group()
+    const geo = new THREE.BoxGeometry(2, 2, 2, 4, 4, 4)
+    const mat = new THREE.MeshStandardMaterial({ color: '#8ab4c8', emissive: '#000000', emissiveIntensity: 0 })
+    const mesh = new THREE.Mesh(geo, mat)
+    group.add(mesh)
+
+    const prepared = prepareSceneParts(group, { spatialSplitSingleMesh: true })
+    assert.ok(prepared.parts.length >= 4)
+
+    // Give each sub-mesh its own cloned material with recorded base emissive (matching GeneratedGlbModel)
+    const meshSnapshots = []
+    group.traverse((node) => {
+      if (!node.isMesh) return
+      const clonedMat = mat.clone()
+      clonedMat.userData = { __baseEmissiveHex: 0x000000, __baseEmissiveIntensity: 0 }
+      node.material = clonedMat
+      meshSnapshots.push({ node, geometryRef: node.geometry, materialRef: clonedMat })
+    })
+
+    const targetPartId = prepared.parts[0].id
+    const plane1 = createClippingPlane({ enabled: true, axis: 'x', position: 0.1, invert: false })
+    const plane2 = createClippingPlane({ enabled: true, axis: 'x', position: 0.45, invert: true })
+
+    applyLiveMaterialStyling(group, { viewMode: 'solid', clippingPlane: plane1, selectedPartId: targetPartId })
+    for (const snap of meshSnapshots) {
+      assert.strictEqual(snap.node.geometry, snap.geometryRef, 'Geometry must never be rebuilt on clip/select')
+      assert.strictEqual(snap.node.material, snap.materialRef, 'Material must be mutated in-place')
+      assert.deepEqual(snap.node.material.clippingPlanes, [plane1])
+      if (snap.node.userData.semanticPart === targetPartId) {
+        assert.ok(snap.node.material.emissiveIntensity >= 0.38)
+      } else {
+        assert.equal(snap.node.material.emissiveIntensity, 0)
+      }
+    }
+
+    // Drag clipping slider & clear selection — still exact same geometry/material references
+    applyLiveMaterialStyling(group, { viewMode: 'solid', clippingPlane: plane2, selectedPartId: '' })
+    for (const snap of meshSnapshots) {
+      assert.strictEqual(snap.node.geometry, snap.geometryRef)
+      assert.strictEqual(snap.node.material, snap.materialRef)
+      assert.deepEqual(snap.node.material.clippingPlanes, [plane2])
+      assert.equal(snap.node.material.emissiveIntensity, 0)
+    }
+
+    // Disable clipping cleanly
+    applyLiveMaterialStyling(group, { viewMode: 'solid', clippingPlane: null, selectedPartId: '' })
+    for (const snap of meshSnapshots) {
+      assert.deepEqual(snap.node.material.clippingPlanes, [])
+      snap.materialRef.dispose()
+    }
+
+    // Verify AssetStage useMemo dependency array excludes clippingPlane & selectedPartId
+    const assetStageSrc = readFileSync(path.resolve('src/viewer/AssetStage.jsx'), 'utf8')
+    const memoDepMatch = assetStageSrc.match(/return\s*\{[\s\S]*?createdGeometries:\s*splitGeos,\s*\}\s*\},\s*\[([^\]]+)\]/)
+    assert.ok(memoDepMatch, 'GeneratedGlbModel geometry useMemo dependency list must be present')
+    assert.equal(memoDepMatch[1].includes('clippingPlane'), false, 'clippingPlane must NOT be in geometry useMemo deps')
+    assert.equal(memoDepMatch[1].includes('selectedPartId'), false, 'selectedPartId must NOT be in geometry useMemo deps')
+
+    prepared.createdGeometries.forEach((g) => g.dispose())
+    geo.dispose()
+    mat.dispose()
+  })
+
+  it('M2: restores pre-export explode displacement on cancel/finish and auto-splits single-mesh GLB for explodeDemo', () => {
+    const group = new THREE.Group()
+    const geo = new THREE.BoxGeometry(2, 2, 2, 4, 4, 4)
+    const mat = new THREE.MeshStandardMaterial({ color: '#cccccc' })
+    const mesh = new THREE.Mesh(geo, mat)
+    group.add(mesh)
+
+    // Before split, single-mesh count is 1
+    assert.equal(countObjectMeshes(group), 1)
+
+    // Simulate prepareForPreset('explodeDemo') triggering spatial split
+    const prepared = prepareSceneParts(group, { spatialSplitSingleMesh: true })
+    assert.ok(countObjectMeshes(group) >= 4)
+
+    // User had explodeFactor = 0.45 before export; export drives frames to 0.99 and then cancels
+    const initialExplode = 0.45
+    applyExplodeOffset(group, initialExplode, EXPLODE_MAX_DISTANCE)
+    const savedPositions = []
+    group.traverse((node) => {
+      if (node.isMesh) savedPositions.push({ node, pos: node.position.clone() })
+    })
+
+    // Mid-export frame (t=0.52 => explodeFactor ~0.99)
+    const midFrame = evaluateMotion('explodeDemo', 0.52)
+    applyExplodeOffset(group, midFrame.explodeFactor, EXPLODE_MAX_DISTANCE)
+    assert.ok(savedPositions.some(({ node, pos }) => node.position.distanceTo(pos) > 0.1))
+
+    // Restore on cancel/finish back to initialExplode (0.45)
+    applyExplodeOffset(group, initialExplode, EXPLODE_MAX_DISTANCE)
+    for (const { node, pos } of savedPositions) {
+      assert.ok(node.position.distanceTo(pos) < 1e-6, 'Post-export explode displacement must match pre-export state')
+    }
+
+    // Verify videoExporter invokes prepareForPreset and AssetStage restores explodeFactor + clears ref on unmount
+    const exporterSrc = readFileSync(path.resolve('src/lib/videoExporter.js'), 'utf8')
+    const assetStageSrc = readFileSync(path.resolve('src/viewer/AssetStage.jsx'), 'utf8')
+    assert.ok(exporterSrc.includes('stageApi.prepareForPreset'), 'videoExporter must invoke prepareForPreset')
+    assert.ok(assetStageSrc.includes('onObjectReady?.(null)'), 'GeneratedGlbModel unmount must clear glbObjectRef')
+    assert.ok(assetStageSrc.includes('saved?.explodeFactor'), 'restoreCameraState must restore explodeFactor')
+
+    prepared.createdGeometries.forEach((g) => g.dispose())
+    geo.dispose()
+    mat.dispose()
+  })
+
+  it('M3: resets FourViewQaPanel on model switch and guards stale/aborted async Vision QA callbacks', () => {
+    // Runtime verification of stale/aborted/cross-model guard
+    assert.equal(isStaleQaResponse({ mounted: true, aborted: false, activeRequestId: 2, requestId: 2, activeAssetKey: 'cell-b', requestAssetKey: 'cell-b' }), false)
+    assert.equal(isStaleQaResponse({ mounted: true, aborted: false, activeRequestId: 2, requestId: 2, activeAssetKey: 'cell-b', requestAssetKey: 'cell-a' }), true, 'Cross-model response must be rejected')
+    assert.equal(isStaleQaResponse({ mounted: true, aborted: true, activeRequestId: 2, requestId: 2, activeAssetKey: 'cell-a', requestAssetKey: 'cell-a' }), true, 'Aborted response must be rejected')
+    assert.equal(isStaleQaResponse({ mounted: false, aborted: false, activeRequestId: 2, requestId: 2, activeAssetKey: 'cell-a', requestAssetKey: 'cell-a' }), true, 'Unmounted response must be rejected')
+    assert.equal(isStaleQaResponse({ mounted: true, aborted: false, activeRequestId: 3, requestId: 2, activeAssetKey: 'cell-a', requestAssetKey: 'cell-a' }), true, 'Superseded requestId must be rejected')
+
+    const centerStageSrc = readFileSync(path.resolve('src/components/CenterStage.jsx'), 'utf8')
+    const qaPanelSrc = readFileSync(path.resolve('src/components/FourViewQaPanel.jsx'), 'utf8')
+
+    // CenterStage binds key={selectedCell} and assetKey={selectedCell} on FourViewQaPanel
+    assert.match(centerStageSrc, /<FourViewQaPanel[\s\S]*?key=\{selectedCell\}[\s\S]*?assetKey=\{selectedCell\}/)
+
+    // FourViewQaPanel aborts in-flight Vision QA requests and rejects stale asset/request callbacks
+    assert.ok(qaPanelSrc.includes('new AbortController()'))
+    assert.ok(qaPanelSrc.includes('isStaleQaResponse'))
+    assert.ok(qaPanelSrc.includes('signal: controller.signal'))
+    assert.ok(qaPanelSrc.includes('fourView?.assetKey === requestAssetKey'))
+  })
+
+  it('L1/L4/L5: filters NaN vertices, uses localCenter for split radial vectors, and skips proxy for loopback Vision URLs', () => {
+    // L1: Point cloud containing NaN & Infinity coordinates must still produce finite scores
+    const noisyPts = [
+      [Number.NaN, 0, 0],
+      [0, Number.POSITIVE_INFINITY, 0],
+      [-1, -1, -1],
+      [1, -1, -1],
+      [-1, 1, -1],
+      [1, 1, -1],
+      [-1, -1, 1],
+      [1, -1, 1],
+      [-1, 1, 1],
+      [1, 1, 1],
+    ]
+    const geoRes = computeGeometricAutoOrientation(noisyPts)
+    assert.equal(geoRes.metrics.sampleCount, 8)
+    assert.ok(Number.isFinite(geoRes.metrics.symmetryScore))
+    assert.ok(Number.isFinite(geoRes.metrics.stabilityScore))
+
+    // L4: Offset mesh radial directions stay symmetric around localCenter (not skewed by root offset)
+    const offsetGeo = new THREE.BoxGeometry(2, 2, 2, 4, 4, 4)
+    const offsetMat = new THREE.MeshStandardMaterial()
+    const offsetMesh = new THREE.Mesh(offsetGeo, offsetMat)
+    offsetMesh.position.set(50, -30, 20)
+    const outerBox = new THREE.Box3().setFromObject(offsetMesh)
+    const split = buildSpatialSplitParts(offsetMesh, outerBox)
+    const leftPart = split.partMeshes.find((m) => m.userData.semanticPart === 'part-left-wing')
+    const rightPart = split.partMeshes.find((m) => m.userData.semanticPart === 'part-right-wing')
+    assert.ok(leftPart && rightPart)
+    assert.ok(leftPart.userData.explodeDirection.x < -0.5, 'Left wing must explode along -X in local space')
+    assert.ok(rightPart.userData.explodeDirection.x > 0.5, 'Right wing must explode along +X in local space')
+    split.createdGeometries.forEach((g) => g.dispose())
+    offsetGeo.dispose()
+    offsetMat.dispose()
+
+    // L5: Local loopback Vision endpoints bypass outbound proxy while remote HTTPS endpoints use proxy
+    assert.equal(shouldUseProxyForVisionUrl('http://127.0.0.1:11434/v1/chat/completions'), false)
+    assert.equal(shouldUseProxyForVisionUrl('http://localhost:8000/v1/chat/completions'), false)
+    assert.equal(shouldUseProxyForVisionUrl('https://api.openai.com/v1/chat/completions'), true)
   })
 })

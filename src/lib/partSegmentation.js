@@ -10,6 +10,7 @@ const SPATIAL_ZONE_SPECS = [
 ]
 
 export const PART_PALETTE = SPATIAL_ZONE_SPECS.map((item) => item.color)
+export const EXPLODE_MAX_DISTANCE = 0.5
 
 export function createClippingPlane(clippingConfig) {
   if (!clippingConfig?.enabled) return null
@@ -100,7 +101,7 @@ export function buildSpatialSplitParts(mesh, modelBox) {
   const createdGeometries = []
   const partMeshes = []
   const metadata = []
-  const globalCenter = modelBox ? modelBox.getCenter(new THREE.Vector3()) : localCenter
+  void modelBox
 
   buckets.forEach((bucket, zoneIndex) => {
     if (bucket.triCount === 0) return
@@ -128,7 +129,7 @@ export function buildSpatialSplitParts(mesh, modelBox) {
     subMesh.receiveShadow = true
 
     const subCenter = subGeo.boundingBox.getCenter(new THREE.Vector3())
-    const radialDir = subCenter.clone().sub(globalCenter)
+    const radialDir = subCenter.clone().sub(localCenter)
     if (radialDir.lengthSq() < 1e-6) {
       radialDir.set(...spec.dir)
     }
@@ -232,7 +233,62 @@ export function prepareSceneParts(rootObject, { spatialSplitSingleMesh = false }
   return { parts, createdGeometries, syntheticSplit: false }
 }
 
-export function applyExplodeOffset(rootObject, explodeFactor = 0, maxDistance = 0.65) {
+export function countObjectMeshes(rootObject) {
+  if (!rootObject || typeof rootObject.traverse !== 'function') return 0
+  let count = 0
+  rootObject.traverse((node) => {
+    if (node.isMesh) count += 1
+  })
+  return count
+}
+
+export function applyLiveMaterialStyling(rootObject, { viewMode = 'solid', clippingPlane = null, selectedPartId = '' } = {}) {
+  if (!rootObject || typeof rootObject.traverse !== 'function') return
+  const xrayMode = viewMode === 'layers'
+  const focusMode = viewMode === 'focus'
+
+  rootObject.traverse((node) => {
+    if (!node.isMesh || !node.material) return
+    const partId = node.userData?.semanticPart || ''
+    const partColor = node.userData?.partColor || ''
+    const isSelectedPart = Boolean(selectedPartId) && partId === selectedPartId
+    const mats = Array.isArray(node.material) ? node.material : [node.material]
+
+    mats.forEach((material) => {
+      if (!material) return
+      material.clippingPlanes = clippingPlane ? [clippingPlane] : []
+      material.clipShadows = Boolean(clippingPlane)
+
+      if (xrayMode) {
+        if (material.color?.set) {
+          material.color.set(isSelectedPart ? '#f59e0b' : '#60c8df')
+        }
+        material.opacity = isSelectedPart ? 0.8 : 0.36
+      } else if ('emissive' in material && material.emissive) {
+        const baseHex = typeof material.userData?.__baseEmissiveHex === 'number'
+          ? material.userData.__baseEmissiveHex
+          : 0x000000
+        const baseIntensity = typeof material.userData?.__baseEmissiveIntensity === 'number'
+          ? material.userData.__baseEmissiveIntensity
+          : 0
+
+        if (isSelectedPart) {
+          material.emissive.set(partColor || '#38bdf8')
+          material.emissiveIntensity = Math.max(baseIntensity, 0.38)
+        } else if (focusMode) {
+          material.emissive.set('#12384d')
+          material.emissiveIntensity = Math.max(baseIntensity, 0.12)
+        } else {
+          material.emissive.setHex(baseHex)
+          material.emissiveIntensity = baseIntensity
+        }
+      }
+    })
+  })
+}
+
+export function applyExplodeOffset(rootObject, explodeFactor = 0, maxDistance = EXPLODE_MAX_DISTANCE) {
+  if (!rootObject || typeof rootObject.traverse !== 'function') return
   const clamped = Math.max(0, Math.min(1, Number(explodeFactor) || 0))
   rootObject.traverse((node) => {
     if (!node.isMesh || !node.userData?.basePosition) return

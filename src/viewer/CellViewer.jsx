@@ -1183,6 +1183,7 @@ export function CellScene({
   onExporterReady = null,
   onSceneMetrics = null,
   onPartsDetected = null,
+  onEnsureSpatialSplit = null,
   onStageApiReady = null,
 }) {
   const isPlant = modelCellId === 'plant'
@@ -1233,6 +1234,7 @@ export function CellScene({
           onSelectPart={onSelectPart}
           onSceneMetrics={onSceneMetrics}
           onPartsDetected={onPartsDetected}
+          onEnsureSpatialSplit={onEnsureSpatialSplit}
           onStageApiReady={onStageApiReady}
           starterFallback={starterFallback}
         />

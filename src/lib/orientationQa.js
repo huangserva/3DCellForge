@@ -2,6 +2,17 @@ import * as THREE from 'three'
 
 export const DEFAULT_ORIENTATION = { yawDeg: 0, pitchDeg: 0, rollDeg: 0 }
 
+export function isStaleQaResponse({
+  mounted = true,
+  aborted = false,
+  activeRequestId = 0,
+  requestId = 0,
+  activeAssetKey = '',
+  requestAssetKey = '',
+} = {}) {
+  return !mounted || aborted || activeRequestId !== requestId || activeAssetKey !== requestAssetKey
+}
+
 export function normalizeOrientation(value = {}) {
   const wrap = (deg) => {
     const n = Number(deg)
@@ -28,11 +39,15 @@ export function orientationToRadians(orientation = DEFAULT_ORIENTATION) {
  * to recommend an upright, front-facing quarter-turn correction.
  */
 export function computeGeometricAutoOrientation(points = []) {
-  if (!Array.isArray(points) || points.length < 4) {
+  const validPoints = Array.isArray(points)
+    ? points.filter((pt) => Array.isArray(pt) && pt.length >= 3 && Number.isFinite(pt[0]) && Number.isFinite(pt[1]) && Number.isFinite(pt[2]))
+    : []
+
+  if (validPoints.length < 4) {
     return {
       recommended: { yawDeg: 0, pitchDeg: 0, rollDeg: 0 },
       metrics: {
-        sampleCount: points?.length || 0,
+        sampleCount: validPoints.length,
         extents: [0, 0, 0],
         stabilityScore: 0,
         symmetryScore: 0,
@@ -54,7 +69,7 @@ export function computeGeometricAutoOrientation(points = []) {
   let sumY = 0
   let sumZ = 0
 
-  for (const pt of points) {
+  for (const pt of validPoints) {
     const x = pt[0]
     const y = pt[1]
     const z = pt[2]
@@ -69,7 +84,7 @@ export function computeGeometricAutoOrientation(points = []) {
     sumZ += z
   }
 
-  const n = points.length
+  const n = validPoints.length
   const meanX = sumX / n
   const meanY = sumY / n
   const dx = Math.max(1e-5, maxX - minX)
@@ -81,7 +96,7 @@ export function computeGeometricAutoOrientation(points = []) {
   const bottomSliceCount = (axisIdx, minVal, span) => {
     const threshold = minVal + span * 0.12
     let count = 0
-    for (const pt of points) {
+    for (const pt of validPoints) {
       if (pt[axisIdx] <= threshold) count += 1
     }
     return count / n
@@ -90,7 +105,7 @@ export function computeGeometricAutoOrientation(points = []) {
   const topSliceCount = (axisIdx, maxVal, span) => {
     const threshold = maxVal - span * 0.12
     let count = 0
-    for (const pt of points) {
+    for (const pt of validPoints) {
       if (pt[axisIdx] >= threshold) count += 1
     }
     return count / n
@@ -141,7 +156,7 @@ export function computeGeometricAutoOrientation(points = []) {
   // Bilateral X-axis symmetry heuristic
   let symDiff = 0
   for (let i = 0; i < n; i += 1) {
-    symDiff += Math.abs((points[i][0] - meanX) / dx)
+    symDiff += Math.abs((validPoints[i][0] - meanX) / dx)
   }
   const avgDisp = symDiff / n
   const symmetryScore = Math.max(40, Math.min(99, Math.round((1 - Math.abs(meanX - (minX + maxX) * 0.5) / dx) * 100 - Math.max(0, avgDisp - 0.32) * 30)))
@@ -187,7 +202,9 @@ export function sampleObjectVertices(rootObject, maxSamples = 4000) {
     const pos = mesh.geometry.attributes.position
     for (let i = 0; i < pos.count; i += stride) {
       temp.fromBufferAttribute(pos, i).applyMatrix4(mesh.matrixWorld)
-      rawPoints.push([temp.x, temp.y, temp.z])
+      if (Number.isFinite(temp.x) && Number.isFinite(temp.y) && Number.isFinite(temp.z)) {
+        rawPoints.push([temp.x, temp.y, temp.z])
+      }
     }
   }
 
