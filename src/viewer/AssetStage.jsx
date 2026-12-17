@@ -1,4 +1,4 @@
-import { Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { useThree } from '@react-three/fiber'
 import { ContactShadows, useGLTF } from '@react-three/drei'
 import { MeshoptDecoder } from 'three/examples/jsm/libs/meshopt_decoder.module.js'
@@ -13,7 +13,8 @@ import {
   EXPLODE_MAX_DISTANCE,
   prepareSceneParts,
 } from '../lib/partSegmentation.js'
-import { GaussianSplatModel, SparkRendererHost } from './SplatAsset.jsx'
+
+const LazySplatStageBundle = lazy(() => import('./SplatAsset.jsx'))
 
 function configureGltfLoader(loader) {
   if (typeof loader?.setMeshoptDecoder === 'function') {
@@ -417,18 +418,25 @@ export function AssetStage({
 
   return (
     <>
-      {hasAnySplat && <SparkRendererHost />}
+      {hasAnySplat && Boolean(splatSlot) && (
+        <Suspense fallback={null}>
+          <LazySplatStageBundle includeRenderer url="" />
+        </Suspense>
+      )}
       <group ref={exportRootRef} name={exportName}>
         {splatUrl ? (
           splatSlot || (
-            <GaussianSplatModel
-              url={resolvedSplatUrl || splatUrl}
-              sourceUrl={splatUrl}
-              orientation={orientation}
-              proofMode={proofMode}
-              onMetrics={onSceneMetrics}
-              onModelReady={handleModelReady}
-            />
+            <Suspense fallback={null}>
+              <LazySplatStageBundle
+                includeRenderer
+                url={resolvedSplatUrl || splatUrl}
+                sourceUrl={splatUrl}
+                orientation={orientation}
+                proofMode={proofMode}
+                onMetrics={onSceneMetrics}
+                onModelReady={handleModelReady}
+              />
+            </Suspense>
           )
         ) : generatedModelUrl ? (
           <>
@@ -454,14 +462,17 @@ export function AssetStage({
               />
             </Suspense>
             {hybridSplatUrl && (
-              <GaussianSplatModel
-                url={resolvedHybridSplatUrl || hybridSplatUrl}
-                sourceUrl={hybridSplatUrl}
-                orientation={orientation}
-                proofMode={proofMode}
-                targetSpan={2.45}
-                positionOffset={[2.1, 0, -0.35]}
-              />
+              <Suspense fallback={null}>
+                <LazySplatStageBundle
+                  includeRenderer
+                  url={resolvedHybridSplatUrl || hybridSplatUrl}
+                  sourceUrl={hybridSplatUrl}
+                  orientation={orientation}
+                  proofMode={proofMode}
+                  targetSpan={2.45}
+                  positionOffset={[2.1, 0, -0.35]}
+                />
+              </Suspense>
             )}
           </>
         ) : (

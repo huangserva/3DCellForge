@@ -7,17 +7,21 @@ without GPU drivers or third-party packages, while FastAPI (`app.py`) wraps this
 from __future__ import annotations
 
 import base64
+import hmac
 import json
 import os
+import shlex
+import shutil
 import struct
 import subprocess
 import tempfile
 import threading
 import time
 import uuid
+from collections import OrderedDict
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Callable, Dict, Optional, Tuple
+from typing import Any, Callable, Dict, Optional
 
 
 class BridgeHttpError(Exception):
@@ -38,11 +42,14 @@ class BridgeConfig:
     host: str = "127.0.0.1"
     port: int = 8090
     model_cache_dir: str = "/mnt/large-storage/3dcellforge-models"
+    task_cache_dir: str = ""
     auth_token: str = ""
     engine_mode: str = "auto"  # "auto" | "mock" | "subprocess"
     trellis2_min_vram_mb: int = 16384
     sharp_min_vram_mb: int = 4096
     max_image_bytes: int = 20 * 1024 * 1024
+    max_cached_tasks: int = 8
+    task_ttl_sec: int = 600
     trellis2_cmd: str = ""
     sharp_cmd: str = ""
 
@@ -52,10 +59,13 @@ class BridgeConfig:
             host=os.getenv("BRIDGE_HOST", "127.0.0.1"),
             port=int(os.getenv("BRIDGE_PORT", "8090")),
             model_cache_dir=os.getenv("MODEL_CACHE_DIR", "/mnt/large-storage/3dcellforge-models"),
+            task_cache_dir=os.getenv("BRIDGE_TASK_CACHE_DIR", "").strip(),
             auth_token=os.getenv("BRIDGE_AUTH_TOKEN", ""),
             engine_mode=os.getenv("BRIDGE_ENGINE_MODE", "auto").strip().lower() or "auto",
             trellis2_min_vram_mb=int(os.getenv("TRELLIS2_MIN_VRAM_MB", "16384")),
             sharp_min_vram_mb=int(os.getenv("SHARP_MIN_VRAM_MB", "4096")),
+            max_cached_tasks=max(1, int(os.getenv("BRIDGE_MAX_CACHED_TASKS", "8"))),
+            task_ttl_sec=max(10, int(os.getenv("BRIDGE_TASK_TTL_SEC", "600"))),
             trellis2_cmd=os.getenv("TRELLIS2_CMD", "").strip(),
             sharp_cmd=os.getenv("SHARP_CMD", "").strip(),
         )
@@ -112,8 +122,14 @@ def decode_and_validate_image(image_base64: str, max_bytes: int = 20 * 1024 * 10
         raise BridgeHttpError(400, "invalid_image", "image_base64 is required.")
 
     raw = image_base64.split(",", 1)[1] if image_base64.startswith("data:") and "," in image_base64 else image_base64
+    stripped = raw.strip()
+    # Pre-check encoded Base64 string length BEFORE decoding to avoid memory spikes (L2)
+    max_b64_chars = int(max_bytes * 1.4) + 64
+    if len(stripped) > max_b64_chars:
+        raise BridgeHttpError(413, "image_too_large", f"Encoded image exceeds {max_bytes} byte limit.")
+
     try:
-        decoded = base64.b64decode(raw.strip(), validate=True)
+        decoded = base64.b64decode(stripped, validate=True)
     except Exception as exc:
         raise BridgeHttpError(400, "invalid_base64", f"image_base64 could not be decoded: {exc}") from exc
 
@@ -176,25 +192,136 @@ def build_minimal_valid_ply() -> bytes:
     return header.encode("ascii")
 
 
+def build_subprocess_argv(cmd_template: str, input_path: str, output_path: str) -> list[str]:
+    """Splits a command template safely with shlex.split and substitutes {input}/{output} without shell=True (L2)."""
+    tokens = shlex.split(cmd_template)
+    if not tokens:
+        raise BridgeHttpError(500, "invalid_engine_cmd", "Inference command template is empty.")
+    return [tok.replace("{input}", input_path).replace("{output}", output_path) for tok in tokens]
+
+
 class LocalGpuBridgeService:
-    """Thread-safe serial GPU job coordinator with pre-flight VRAM protection."""
+    """Thread-safe serial GPU job coordinator with pre-flight VRAM protection and bounded disk-backed task cache."""
 
     def __init__(
         self,
         config: Optional[BridgeConfig] = None,
         gpu_probe: Optional[Callable[[], Dict[str, Any]]] = None,
+        clock: Optional[Callable[[], float]] = None,
     ) -> None:
         self.config = config or BridgeConfig.from_env()
         self._gpu_probe = gpu_probe or probe_gpu_stats
+        self._clock = clock or time.monotonic
         self._gpu_lock = threading.Lock()
+        self._tasks_lock = threading.Lock()
         self._active_engine: str = ""
-        self._tasks: Dict[str, Dict[str, Any]] = {}
+        # Bounded OrderedDict holding ONLY lightweight metadata + disk artifact path (zero large Base64 payloads in RAM)
+        self._tasks: "OrderedDict[str, Dict[str, Any]]" = OrderedDict()
+        self._owns_task_dir = False
+        self._task_cache_dir = self._resolve_task_cache_dir()
+
+    def _resolve_task_cache_dir(self) -> Path:
+        if self.config.task_cache_dir:
+            target = Path(self.config.task_cache_dir)
+            target.mkdir(parents=True, exist_ok=True)
+            return target
+        # Prefer model_cache_dir/.task-cache if its parent exists and is writable; otherwise isolated temp dir
+        candidate_parent = Path(self.config.model_cache_dir)
+        if candidate_parent.exists() and os.access(candidate_parent, os.W_OK):
+            target = candidate_parent / ".task-cache"
+            target.mkdir(parents=True, exist_ok=True)
+            return target
+        self._owns_task_dir = True
+        return Path(tempfile.mkdtemp(prefix="3dcellforge_tasks_"))
+
+    def cleanup(self) -> None:
+        """Removes all cached task artifacts from disk and releases the temporary task directory if owned."""
+        with self._tasks_lock:
+            for meta in self._tasks.values():
+                self._unlink_artifact(meta.get("artifact_path"))
+            self._tasks.clear()
+        if self._owns_task_dir and self._task_cache_dir.exists():
+            shutil.rmtree(self._task_cache_dir, ignore_errors=True)
+
+    @staticmethod
+    def _unlink_artifact(artifact_path: Optional[str]) -> None:
+        if not artifact_path:
+            return
+        try:
+            Path(artifact_path).unlink(missing_ok=True)
+        except OSError:
+            pass
+
+    def _prune_expired_locked(self, now: float) -> None:
+        ttl = max(1, int(self.config.task_ttl_sec))
+        expired_ids = [
+            tid for tid, meta in self._tasks.items()
+            if (now - float(meta.get("created_at", 0.0))) > ttl
+        ]
+        for tid in expired_ids:
+            meta = self._tasks.pop(tid, None)
+            if meta:
+                self._unlink_artifact(meta.get("artifact_path"))
+
+    def _store_task_artifact(
+        self,
+        *,
+        task_id: str,
+        engine: str,
+        output_format: str,
+        artifact_bytes: bytes,
+        payload_field: str,
+        elapsed_ms: int,
+        splat_count: Optional[int] = None,
+    ) -> Dict[str, Any]:
+        now = self._clock()
+        self._task_cache_dir.mkdir(parents=True, exist_ok=True)
+        artifact_path = self._task_cache_dir / f"{task_id}.{output_format}"
+        artifact_path.write_bytes(artifact_bytes)
+
+        meta: Dict[str, Any] = {
+            "task_id": task_id,
+            "engine": engine,
+            "status": "success",
+            "progress": 100,
+            "output_format": output_format,
+            "file_bytes": len(artifact_bytes),
+            "elapsed_ms": elapsed_ms,
+            "payload_field": payload_field,
+            "artifact_path": str(artifact_path),
+            "created_at": now,
+        }
+        if splat_count is not None:
+            meta["splat_count"] = splat_count
+
+        max_items = max(1, int(self.config.max_cached_tasks))
+        with self._tasks_lock:
+            self._prune_expired_locked(now)
+            while len(self._tasks) >= max_items:
+                _, evicted = self._tasks.popitem(last=False)
+                self._unlink_artifact(evicted.get("artifact_path"))
+            self._tasks[task_id] = meta
+
+        response: Dict[str, Any] = {
+            "task_id": task_id,
+            "engine": engine,
+            "status": "success",
+            "progress": 100,
+            "output_format": output_format,
+            "file_bytes": len(artifact_bytes),
+            "elapsed_ms": elapsed_ms,
+            payload_field: base64.b64encode(artifact_bytes).decode("ascii"),
+        }
+        if splat_count is not None:
+            response["splat_count"] = splat_count
+        return response
 
     def verify_auth(self, authorization_header: Optional[str]) -> None:
         if not self.config.auth_token:
             return
         expected = f"Bearer {self.config.auth_token}"
-        if (authorization_header or "").strip() != expected:
+        provided = (authorization_header or "").strip()
+        if not hmac.compare_digest(provided, expected):
             raise BridgeHttpError(401, "unauthorized", "Invalid or missing bridge bearer token.")
 
     def get_health(self) -> Dict[str, Any]:
@@ -203,6 +330,9 @@ class LocalGpuBridgeService:
         is_mock = self.config.engine_mode == "mock"
         trellis_ready = is_mock or bool(self.config.trellis2_cmd) or stats["vram_total_mb"] >= self.config.trellis2_min_vram_mb
         sharp_ready = is_mock or bool(self.config.sharp_cmd) or stats["vram_total_mb"] >= self.config.sharp_min_vram_mb
+        with self._tasks_lock:
+            self._prune_expired_locked(self._clock())
+            cached_task_count = len(self._tasks)
         return {
             "online": True,
             "gpu_name": stats["gpu_name"],
@@ -212,6 +342,8 @@ class LocalGpuBridgeService:
             "busy": busy,
             "active_engine": self._active_engine if busy else "",
             "model_cache_dir": self.config.model_cache_dir,
+            "cached_tasks": cached_task_count,
+            "max_cached_tasks": self.config.max_cached_tasks,
             "engines": {
                 "trellis2": {
                     "available": trellis_ready,
@@ -267,8 +399,8 @@ class LocalGpuBridgeService:
                 "INPUT_IMAGE_PATH": str(in_path),
                 "OUTPUT_MODEL_PATH": str(out_path),
             }
-            formatted_cmd = cmd_template.replace("{input}", str(in_path)).replace("{output}", str(out_path))
-            proc = subprocess.run(formatted_cmd, shell=True, env=env, capture_output=True, text=True, timeout=240, check=False)
+            argv = build_subprocess_argv(cmd_template, str(in_path), str(out_path))
+            proc = subprocess.run(argv, shell=False, env=env, capture_output=True, text=True, timeout=240, check=False)
             if proc.returncode != 0 or not out_path.exists():
                 raise BridgeHttpError(
                     502,
@@ -298,18 +430,14 @@ class LocalGpuBridgeService:
                 )
 
             elapsed_ms = int((time.monotonic() - started) * 1000)
-            record = {
-                "task_id": task_id,
-                "engine": "trellis2",
-                "status": "success",
-                "progress": 100,
-                "output_format": "glb",
-                "file_bytes": len(glb_bytes),
-                "elapsed_ms": elapsed_ms,
-                "glb_base64": base64.b64encode(glb_bytes).decode("ascii"),
-            }
-            self._tasks[task_id] = record
-            return record
+            return self._store_task_artifact(
+                task_id=task_id,
+                engine="trellis2",
+                output_format="glb",
+                artifact_bytes=glb_bytes,
+                payload_field="glb_base64",
+                elapsed_ms=elapsed_ms,
+            )
         finally:
             self._release_gpu()
 
@@ -344,24 +472,45 @@ class LocalGpuBridgeService:
                 )
 
             elapsed_ms = int((time.monotonic() - started) * 1000)
-            record = {
-                "task_id": task_id,
-                "engine": "sharp",
-                "status": "success",
-                "progress": 100,
-                "output_format": output_fmt,
-                "splat_count": splat_count,
-                "file_bytes": len(splat_bytes),
-                "elapsed_ms": elapsed_ms,
-                "splat_base64": base64.b64encode(splat_bytes).decode("ascii"),
-            }
-            self._tasks[task_id] = record
-            return record
+            return self._store_task_artifact(
+                task_id=task_id,
+                engine="sharp",
+                output_format=output_fmt,
+                artifact_bytes=splat_bytes,
+                payload_field="splat_base64",
+                elapsed_ms=elapsed_ms,
+                splat_count=splat_count,
+            )
         finally:
             self._release_gpu()
 
     def get_task(self, task_id: str, auth_header: Optional[str] = None) -> Dict[str, Any]:
         self.verify_auth(auth_header)
-        if task_id not in self._tasks:
-            raise BridgeHttpError(404, "task_not_found", f"Task '{task_id}' was not found.")
-        return self._tasks[task_id]
+        now = self._clock()
+        with self._tasks_lock:
+            self._prune_expired_locked(now)
+            meta = self._tasks.get(task_id)
+            if not meta:
+                raise BridgeHttpError(404, "task_not_found", f"Task '{task_id}' was not found or expired.")
+            self._tasks.move_to_end(task_id)
+            meta_copy = dict(meta)
+
+        artifact_path = Path(meta_copy["artifact_path"])
+        if not artifact_path.exists():
+            raise BridgeHttpError(404, "artifact_missing", f"Artifact for task '{task_id}' was evicted.")
+
+        artifact_bytes = artifact_path.read_bytes()
+        payload_field = meta_copy["payload_field"]
+        result: Dict[str, Any] = {
+            "task_id": meta_copy["task_id"],
+            "engine": meta_copy["engine"],
+            "status": meta_copy["status"],
+            "progress": meta_copy["progress"],
+            "output_format": meta_copy["output_format"],
+            "file_bytes": meta_copy["file_bytes"],
+            "elapsed_ms": meta_copy["elapsed_ms"],
+            payload_field: base64.b64encode(artifact_bytes).decode("ascii"),
+        }
+        if "splat_count" in meta_copy:
+            result["splat_count"] = meta_copy["splat_count"]
+        return result

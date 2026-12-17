@@ -6411,3 +6411,25 @@ input:focus-visible + i {
   cursor: pointer;
   white-space: nowrap;
 }
+
+.stage-toolbar .stage-export-link {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  min-height: 36px;
+  padding: 0 12px;
+  border-radius: 10px;
+  border: 1px solid rgba(95, 131, 148, 0.18);
+  background: rgba(255, 255, 255, 0.84);
+  color: #2f4858;
+  font-size: 12px;
+  font-weight: 600;
+  text-decoration: none;
+  cursor: pointer;
+}
+
+.stage-toolbar .stage-export-link:hover {
+  background: #ffffff;
+  border-color: rgba(56, 189, 248, 0.45);
+}

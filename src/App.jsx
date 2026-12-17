@@ -48,7 +48,7 @@ import {
   uploadLocal3dModel,
   waitFor3dModel,
 } from './services/modelApi.js'
-import { isSplatFileName } from './lib/splatUtils.js'
+import { buildCompletedGenerationRecord, isImmediateGenerationReady, isSplatFileName } from './lib/splatUtils.js'
 import { BottomDeck } from './components/BottomDeck.jsx'
 import { CenterStage } from './components/CenterStage.jsx'
 import { DetailPanel } from './components/DetailPanel.jsx'
@@ -601,70 +601,79 @@ function App() {
           cellName: customCell.name,
         })
 
-        updateCustomCell(customCell.id, (cell) => ({
-          generation: {
-            ...cell.generation,
-            provider,
-            requestedProvider,
-            status: 'processing',
-            progress: 0,
-            taskId: task.taskId,
-            message: `${label} is generating the GLB model.`,
-          },
-        }))
-        updateGenerationHistory(historyId, {
-          status: 'processing',
-          progress: 0,
-          taskId: task.taskId,
-          message: `${label} is generating the GLB model.`,
-        })
-        setToast(`${label} task started: ${String(task.taskId).slice(0, 8)}`)
-
-        const finalStatus = await waitFor3dModel(task.taskId, provider, (status) => {
+        let finalStatus = task
+        if (!isImmediateGenerationReady(task)) {
+          const isSplatProvider = provider === 'local-sharp' || task.assetFormat === '3dgs'
+          const pendingCopy = isSplatProvider ? `${label} is generating the 3DGS splat.` : `${label} is generating the GLB model.`
           updateCustomCell(customCell.id, (cell) => ({
             generation: {
               ...cell.generation,
               provider,
               requestedProvider,
-              status: status.status || 'processing',
-              progress: status.progress ?? cell.generation?.progress ?? null,
+              assetFormat: task.assetFormat || (isSplatProvider ? '3dgs' : 'glb'),
+              status: 'processing',
+              progress: 0,
               taskId: task.taskId,
-              message: status.progress ? `${label} progress ${status.progress}%` : `${label} status: ${status.status || 'processing'}`,
+              message: pendingCopy,
             },
           }))
           updateGenerationHistory(historyId, {
-            status: status.status || 'processing',
-            progress: status.progress ?? null,
+            status: 'processing',
+            progress: 0,
             taskId: task.taskId,
-            message: status.progress ? `${label} progress ${status.progress}%` : `${label} status: ${status.status || 'processing'}`,
+            message: pendingCopy,
           })
-        })
+          setToast(`${label} task started: ${String(task.taskId).slice(0, 8)}`)
 
+          finalStatus = await waitFor3dModel(task.taskId, provider, (status) => {
+            updateCustomCell(customCell.id, (cell) => ({
+              generation: {
+                ...cell.generation,
+                provider,
+                requestedProvider,
+                status: status.status || 'processing',
+                progress: status.progress ?? cell.generation?.progress ?? null,
+                taskId: task.taskId,
+                message: status.progress ? `${label} progress ${status.progress}%` : `${label} status: ${status.status || 'processing'}`,
+              },
+            }))
+            updateGenerationHistory(historyId, {
+              status: status.status || 'processing',
+              progress: status.progress ?? null,
+              taskId: task.taskId,
+              message: status.progress ? `${label} progress ${status.progress}%` : `${label} status: ${status.status || 'processing'}`,
+            })
+          })
+        }
+
+        const completedGeneration = buildCompletedGenerationRecord(customCell.generation, {
+          provider,
+          requestedProvider,
+          task,
+          finalStatus,
+          label,
+        })
         updateCustomCell(customCell.id, (cell) => ({
-          generation: {
-            ...cell.generation,
+          generation: buildCompletedGenerationRecord(cell.generation, {
             provider,
             requestedProvider,
-            status: 'success',
-            progress: 100,
-            taskId: task.taskId,
-            modelUrl: finalStatus.modelUrl,
-            rawModelUrl: finalStatus.rawModelUrl,
-            fileBytes: finalStatus.fileBytes || 0,
-            message: `${label} GLB loaded.`,
-          },
+            task,
+            finalStatus,
+            label,
+          }),
         }))
         updateGenerationHistory(historyId, {
           status: 'success',
           progress: 100,
-          taskId: task.taskId,
-          modelUrl: finalStatus.modelUrl,
-          rawModelUrl: finalStatus.rawModelUrl,
+          taskId: completedGeneration.taskId,
+          assetFormat: completedGeneration.assetFormat,
+          modelUrl: completedGeneration.modelUrl,
+          rawModelUrl: completedGeneration.rawModelUrl,
           finishedAt: new Date().toISOString(),
           durationMs: Date.now() - startedAt,
-          message: `${label} GLB loaded.`,
+          message: completedGeneration.message,
         })
-        setToast(`${customCell.name} ${label} 3D model ready`)
+        setToast(`${customCell.name} ${label} ${completedGeneration.assetFormat === '3dgs' ? '3DGS splat' : '3D model'} ready`)
         return
       } catch (error) {
         const message = error instanceof Error ? error.message : `${label} generation failed.`

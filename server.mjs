@@ -210,10 +210,15 @@ const server = http.createServer(async (request, response) => {
     if (request.method === 'GET' && url.pathname.startsWith('/api/3d/status/')) {
       const taskId = decodePathParam(url.pathname.replace('/api/3d/status/', ''))
       const provider = url.searchParams.get('provider') || DEFAULT_GENERATION_PROVIDER
+      if (provider === 'local-trellis2' || provider === 'local-sharp') {
+        assertLocalDiagnosticsRequest(request)
+      }
       const task = await getGenerationTask(provider, taskId)
       await upsertPersistedTask({
         taskId,
         provider,
+        assetFormat: task.assetFormat || '',
+        splatCount: task.splatCount || 0,
         status: task.status,
         progress: task.progress ?? null,
         modelUrl: task.modelUrl || '',

@@ -41,3 +41,33 @@ export function formatSplatCount(count) {
   if (n >= 1_000) return `${(n / 1_000).toFixed(1)}K`
   return String(Math.max(0, Math.round(n)))
 }
+
+export function isImmediateGenerationReady(task) {
+  if (!task?.modelUrl) return false
+  const status = String(task.status || '').toLowerCase()
+  return ['success', 'succeeded', 'completed', 'complete', 'done'].includes(status)
+}
+
+export function buildCompletedGenerationRecord(existing = {}, { provider, requestedProvider, task, finalStatus, label = '3D' } = {}) {
+  const resolved = finalStatus || task || {}
+  const modelUrl = resolved.modelUrl || task?.modelUrl || ''
+  const assetFormat = inferAssetFormat(modelUrl, resolved.assetFormat || task?.assetFormat || '')
+  const splatCount = Number(resolved.splatCount ?? task?.splatCount ?? existing?.splatCount ?? 0) || 0
+  const fileBytes = Number(resolved.fileBytes ?? task?.fileBytes ?? existing?.fileBytes ?? 0) || 0
+  const is3dgs = assetFormat === '3dgs'
+
+  return {
+    ...existing,
+    provider,
+    requestedProvider,
+    assetFormat,
+    ...(splatCount > 0 ? { splatCount } : {}),
+    status: 'success',
+    progress: 100,
+    taskId: task?.taskId || resolved.taskId || existing?.taskId || '',
+    modelUrl,
+    rawModelUrl: resolved.rawModelUrl || task?.rawModelUrl || '',
+    fileBytes,
+    message: is3dgs ? `${label} 3DGS splat loaded.` : `${label} GLB loaded.`,
+  }
+}

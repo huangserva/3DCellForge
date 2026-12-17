@@ -14,7 +14,15 @@ import { buildLocalSharpPayload, createLocalSharpTask } from '../server/provider
 import { buildLocalTrellis2Payload, createLocalTrellis2Task } from '../server/providers/local-trellis2.mjs'
 import { t } from '../src/i18n/messages.js'
 import { getModelQuality } from '../src/lib/modelQuality.js'
-import { formatSplatCount, inferAssetFormat, inferSplatFileType, isSplatUrl, isSupported3dFileName } from '../src/lib/splatUtils.js'
+import {
+  buildCompletedGenerationRecord,
+  formatSplatCount,
+  inferAssetFormat,
+  inferSplatFileType,
+  isImmediateGenerationReady,
+  isSplatUrl,
+  isSupported3dFileName,
+} from '../src/lib/splatUtils.js'
 
 // Valid 1x1 PNG data URL (meets server parseDataUrl minimum size)
 const PNG_HEADER = Buffer.from([
@@ -222,11 +230,67 @@ describe('Phase 3: Spark.js Disposal, Quality Scoring & Bilingual i18n', () => {
     assert.ok(splatSrc.includes('splatMesh.dispose()'), 'GaussianSplatModel must dispose SplatMesh on unmount')
 
     const arenaSrc = readFileSync(path.resolve('src/viewer/ArenaCompareStage.jsx'), 'utf8')
-    assert.ok(arenaSrc.includes('SparkRendererHost') && arenaSrc.includes('GaussianSplatModel'), 'Arena must support GLB vs 3DGS')
+    assert.ok(arenaSrc.includes('LazySplatStageBundle'), 'Arena must support GLB vs 3DGS via lazy Spark.js bundle')
 
     for (const key of ['localGpuTitle', 'localGpuOffline', 'localGpuOnline', 'statSplats', 'addImageGlbSplat', 'mix3dgsOff']) {
       assert.ok(t('en', key).length > 0)
       assert.ok(t('zh', key).length > 0)
     }
+  })
+
+  it('M1/L4: pairs SparkRenderer & SplatMesh create/dispose strictly inside useEffect without useMemo or volatile callback deps, and code-splits Spark.js', () => {
+    const splatSrc = readFileSync(path.resolve('src/viewer/SplatAsset.jsx'), 'utf8')
+    assert.equal(splatSrc.includes('useMemo'), false, 'SplatAsset must NOT allocate GPU resources inside useMemo')
+    assert.match(splatSrc, /new SparkRenderer\(\{ renderer: gl \}\)[\s\S]*?spark\.dispose\(\)[\s\S]*?\}, \[gl\]\)/)
+    assert.match(splatSrc, /new SplatMesh\(\{ url, fileType \}\)[\s\S]*?splatMesh\.dispose\(\)[\s\S]*?\}, \[fileType, url\]\)/)
+    assert.ok(splatSrc.includes('optionsRef.current'), 'Volatile callbacks must be forwarded via ref')
+
+    const assetStageSrc = readFileSync(path.resolve('src/viewer/AssetStage.jsx'), 'utf8')
+    const arenaSrc = readFileSync(path.resolve('src/viewer/ArenaCompareStage.jsx'), 'utf8')
+    assert.ok(assetStageSrc.includes("lazy(() => import('./SplatAsset.jsx'))"))
+    assert.ok(arenaSrc.includes("lazy(() => import('./SplatAsset.jsx'))"))
+  })
+
+  it('M3/L1/L3: fast-paths synchronous local 4090 results preserving assetFormat/splatCount, guards local status endpoint, and isolates 3DGS UI controls', () => {
+    // M3 synchronous fast-path & field preservation
+    const syncSharpTask = {
+      taskId: 'sharp-sync-01',
+      status: 'success',
+      assetFormat: '3dgs',
+      splatCount: 9140,
+      fileBytes: 292480,
+      modelUrl: '/api/3d/local-model/sharp-sync-01.splat',
+    }
+    assert.equal(isImmediateGenerationReady(syncSharpTask), true)
+    assert.equal(isImmediateGenerationReady({ taskId: 'rodin-1', status: 'queued', modelUrl: '' }), false)
+
+    const record = buildCompletedGenerationRecord({}, {
+      provider: 'local-sharp',
+      requestedProvider: 'local-sharp',
+      task: syncSharpTask,
+      finalStatus: syncSharpTask,
+      label: '4090 · SHARP 3DGS',
+    })
+    assert.equal(record.assetFormat, '3dgs')
+    assert.equal(record.splatCount, 9140)
+    assert.equal(record.fileBytes, 292480)
+    assert.match(record.message, /3DGS splat loaded/i)
+
+    // M3: GET /api/3d/status enforces assertLocalDiagnosticsRequest for local-trellis2 & local-sharp
+    const serverSrc = readFileSync(path.resolve('server.mjs'), 'utf8')
+    assert.match(
+      serverSrc,
+      /url\.pathname\.startsWith\('\/api\/3d\/status\/'\)[\s\S]*?provider === 'local-trellis2' \|\| provider === 'local-sharp'[\s\S]*?assertLocalDiagnosticsRequest\(request\)/,
+    )
+
+    // M3: App.jsx skips waitFor3dModel when isImmediateGenerationReady(task) is true
+    const appSrc = readFileSync(path.resolve('src/App.jsx'), 'utf8')
+    assert.ok(appSrc.includes('if (!isImmediateGenerationReady(task))'))
+
+    // L1 & L3: CenterStage hides Parts/Cut for 3DGS, uses raw download link for 3DGS, and keys hybridSplatState by selectedCell
+    const centerSrc = readFileSync(path.resolve('src/components/CenterStage.jsx'), 'utf8')
+    assert.ok(centerSrc.includes('!demoMode && !is3dgsAsset'))
+    assert.ok(centerSrc.includes('className="stage-export-link"'))
+    assert.ok(centerSrc.includes('hybridSplatState.cellId === selectedCell'))
   })
 })

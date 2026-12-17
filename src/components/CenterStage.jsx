@@ -18,7 +18,7 @@ import { inferMotionProfile } from '../lib/motionProfiles.js'
 import { DEFAULT_ORIENTATION } from '../lib/orientationQa.js'
 import { formatSplatCount, isSplatUrl } from '../lib/splatUtils.js'
 import { canUseWebGL } from '../lib/webgl.js'
-import { create3dSegmentTask, getProviderLabel, waitFor3dModel } from '../services/modelApi.js'
+import { create3dSegmentTask, getProviderLabel, waitFor3dModel, apiUrl } from '../services/modelApi.js'
 import { CellFallback, CellScene, CinematicLayerVisual, ViewerErrorBoundary } from '../viewer/CellViewer.jsx'
 import { FourViewQaPanel } from './FourViewQaPanel.jsx'
 import { PartsSectionPanel } from './PartsSectionPanel.jsx'
@@ -118,8 +118,9 @@ export function CenterStage({
   })
   const [detectedPartsState, setDetectedPartsState] = useState({ cellId: '', parts: [], syntheticSplit: false })
   const [cloudSegmentBusy, setCloudSegmentBusy] = useState(false)
-  const [hybridSplatEnabled, setHybridSplatEnabled] = useState(false)
+  const [hybridSplatState, setHybridSplatState] = useState({ cellId: '', enabled: false })
   const [stageApi, setStageApi] = useState(null)
+  const hybridSplatEnabled = hybridSplatState.cellId === selectedCell && hybridSplatState.enabled
 
   const activeToolState = modelToolState.cellId === selectedCell
     ? modelToolState
@@ -476,10 +477,10 @@ export function CenterStage({
           {cell.custom && !cell.reference && cell.imageUrl && <button type="button" onClick={() => onRetryGeneration?.(cell.id)}>{t(language, 'retryGeneration')}</button>}
         </div>
       )}
-      {!demoMode && (
+      {!demoMode && !is3dgsAsset && (
         <PartsSectionPanel
           open={partsPanelOpen}
-          hasGlb={Boolean(generatedModelUrl)}
+          hasGlb={Boolean(generatedModelUrl) && !is3dgsAsset}
           parts={detectedParts}
           syntheticSplit={syntheticSplit}
           spatialSplitEnabled={spatialSplitEnabled}
@@ -566,17 +567,19 @@ export function CenterStage({
           <Box size={14} />
           {t(language, 'inspect')}
         </button>
-        <button
-          type="button"
-          className={partsPanelOpen ? 'active' : ''}
-          onClick={() => {
-            setPartsPanelOpen((v) => !v)
-            setQaPanelOpen(false)
-          }}
-        >
-          <Scissors size={14} />
-          {t(language, 'partsAndCut')}
-        </button>
+        {!is3dgsAsset && (
+          <button
+            type="button"
+            className={partsPanelOpen ? 'active' : ''}
+            onClick={() => {
+              setPartsPanelOpen((v) => !v)
+              setQaPanelOpen(false)
+            }}
+          >
+            <Scissors size={14} />
+            {t(language, 'partsAndCut')}
+          </button>
+        )}
         <button
           type="button"
           className={qaPanelOpen ? 'active' : ''}
@@ -594,7 +597,7 @@ export function CenterStage({
             className={hybridSplatEnabled ? 'active' : ''}
             onClick={() => {
               const next = !hybridSplatEnabled
-              setHybridSplatEnabled(next)
+              setHybridSplatState({ cellId: selectedCell, enabled: next })
               onNotify(t(language, next ? 'mix3dgsToastOn' : 'mix3dgsToastOff'))
             }}
           >
@@ -611,10 +614,22 @@ export function CenterStage({
           <Camera size={14} />
           {t(language, 'screenshot')}
         </button>
-        <button type="button" onClick={onExport} disabled={!exportAvailable} title={exportReason}>
-          <Upload size={14} />
-          {t(language, 'export3d')}
-        </button>
+        {is3dgsAsset ? (
+          <a
+            className="stage-export-link"
+            href={apiUrl(generatedModelUrl)}
+            download={`${cell.id}.${generatedModelUrl.split('.').pop()?.split('?')[0] || 'splat'}`}
+            title="Download raw 3DGS splat asset"
+          >
+            <Upload size={14} />
+            {t(language, 'export3d')}
+          </a>
+        ) : (
+          <button type="button" onClick={onExport} disabled={!exportAvailable} title={exportReason}>
+            <Upload size={14} />
+            {t(language, 'export3d')}
+          </button>
+        )}
       </div>
     </section>
   )

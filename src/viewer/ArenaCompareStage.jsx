@@ -1,4 +1,4 @@
-import { Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { createPortal, useFrame, useThree } from '@react-three/fiber'
 import { OrbitControls, useGLTF } from '@react-three/drei'
 import { MeshoptDecoder } from 'three/examples/jsm/libs/meshopt_decoder.module.js'
@@ -9,9 +9,10 @@ import { extractSceneMetrics, formatBytes, formatNumber, getKnownModelFileBytes 
 import { formatSplatCount, isSplatUrl } from '../lib/splatUtils.js'
 import { apiUrl, getProviderLabel } from '../services/modelApi.js'
 import { RendererHost } from './RendererHost.jsx'
-import { GaussianSplatModel, SparkRendererHost } from './SplatAsset.jsx'
 import { StudioEnvironments } from './StudioEnvironments.jsx'
 import { getEnvironmentPreset } from './viewerPresets.js'
+
+const LazySplatStageBundle = lazy(() => import('./SplatAsset.jsx'))
 
 function configureGltfLoader(loader) {
   if (typeof loader?.setMeshoptDecoder === 'function') {
@@ -297,15 +298,15 @@ function ArenaDualRenderer({
         <>
           <StudioEnvironments preset={environmentPreset} resolution={128} />
           {leftIsSplat ? (
-            <>
-              <SparkRendererHost />
-              <GaussianSplatModel
+            <Suspense fallback={null}>
+              <LazySplatStageBundle
+                includeRenderer
                 url={apiUrl(leftUrl)}
                 sourceUrl={leftUrl}
-                targetSpan={3.05}
+                targetSpan={2.85}
                 onMetrics={handleLeftSplatMetrics}
               />
-            </>
+            </Suspense>
           ) : (
             <Suspense fallback={null}>
               {leftUrl ? (
@@ -323,15 +324,15 @@ function ArenaDualRenderer({
         <>
           <StudioEnvironments preset={environmentPreset} resolution={128} />
           {rightIsSplat ? (
-            <>
-              <SparkRendererHost />
-              <GaussianSplatModel
+            <Suspense fallback={null}>
+              <LazySplatStageBundle
+                includeRenderer
                 url={apiUrl(rightUrl)}
                 sourceUrl={rightUrl}
-                targetSpan={3.05}
+                targetSpan={2.85}
                 onMetrics={handleRightSplatMetrics}
               />
-            </>
+            </Suspense>
           ) : (
             <Suspense fallback={null}>
               {rightUrl ? (

@@ -87,6 +87,7 @@ export async function getLocalSharpTask(taskId, options = {}) {
   if (!options.skipLocalCache) {
     for (const ext of ['spz', 'splat', 'ply']) {
       if (await hasLocalModel(taskId, ext)) {
+        const fileBytes = await getLocalModelBytes(taskId, ext)
         return {
           provider: 'local-sharp',
           taskId,
@@ -96,7 +97,8 @@ export async function getLocalSharpTask(taskId, options = {}) {
           progress: 100,
           modelUrl: localModelUrl(taskId, ext),
           rawModelUrl: '',
-          fileBytes: await getLocalModelBytes(taskId, ext),
+          fileBytes,
+          splatCount: ext === 'splat' ? Math.floor(fileBytes / 32) : 0,
           error: '',
           raw: {},
         }
