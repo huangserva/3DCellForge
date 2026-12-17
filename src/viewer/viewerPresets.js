@@ -7,6 +7,36 @@ export function isWebGpuSupported() {
   return typeof navigator !== 'undefined' && Boolean(navigator.gpu)
 }
 
+export function resolveRendererPlan({
+  requestedBackend = 'webgl2',
+  requiresWebGl2 = false,
+  webGpuAvailable = isWebGpuSupported(),
+} = {}) {
+  const normalized = requestedBackend === 'webgpu' ? 'webgpu' : 'webgl2'
+  if (normalized === 'webgpu' && requiresWebGl2) {
+    return {
+      requestedBackend: 'webgpu',
+      effectiveBackend: 'webgl2',
+      fallback: true,
+      reason: 'Spark.js 3DGS requires WebGL2',
+    }
+  }
+  if (normalized === 'webgpu' && !webGpuAvailable) {
+    return {
+      requestedBackend: 'webgpu',
+      effectiveBackend: 'webgl2',
+      fallback: true,
+      reason: 'WebGPU unavailable in this browser',
+    }
+  }
+  return {
+    requestedBackend: normalized,
+    effectiveBackend: normalized,
+    fallback: false,
+    reason: '',
+  }
+}
+
 export function resolvePostFxActive({
   enabled = true,
   rendererBackend = 'webgl2',

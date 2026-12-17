@@ -1,0 +1,28 @@
+{
+  "claude_code": {
+    "mcpServers": {
+      "3dcellforge": {
+        "command": "node",
+        "args": ["<PATH_TO_3DCELLFORGE>/mcp-server/index.mjs"],
+        "env": {
+          "STUDIO_API_BASE": "http://127.0.0.1:8787"
+        }
+      }
+    }
+  },
+  "cursor": {
+    "mcpServers": {
+      "3dcellforge": {
+        "command": "node",
+        "args": ["<PATH_TO_3DCELLFORGE>/mcp-server/index.mjs"],
+        "env": {
+          "STUDIO_API_BASE": "http://127.0.0.1:8787"
+        }
+      }
+    }
+  },
+  "codex": {
+    "note": "Add to ~/.codex/config.toml under [mcp_servers.3dcellforge]",
+    "toml": "[mcp_servers.3dcellforge]\ncommand = \"node\"\nargs = [\"<PATH_TO_3DCELLFORGE>/mcp-server/index.mjs\"]\nenv = { STUDIO_API_BASE = \"http://127.0.0.1:8787\" }"
+  }
+}

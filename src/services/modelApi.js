@@ -101,6 +101,29 @@ export async function getLocalGpuHealth() {
   return readApiResponse(response)
 }
 
+export async function getBlenderBridgeHealth() {
+  const response = await fetch(apiUrl('/api/blender/health'))
+  return readApiResponse(response)
+}
+
+export async function sendAssetToBlender({ modelUrl, assetName }) {
+  const response = await fetch(apiUrl('/api/blender/send'), {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ modelUrl, assetName }),
+  })
+  return readApiResponse(response)
+}
+
+export async function requestAutoRigInfo({ modelUrl, assetName }) {
+  const response = await fetch(apiUrl('/api/3d/autorig'), {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ modelUrl, assetName }),
+  })
+  return readApiResponse(response)
+}
+
 export async function get3dServerLogs(limit = 100) {
   const response = await fetch(apiUrl(`/api/3d/logs?limit=${encodeURIComponent(limit)}`))
   return readApiResponse(response)

@@ -1,5 +1,5 @@
 import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import { useThree } from '@react-three/fiber'
+import { useFrame, useThree } from '@react-three/fiber'
 import { ContactShadows, useGLTF } from '@react-three/drei'
 import { MeshoptDecoder } from 'three/examples/jsm/libs/meshopt_decoder.module.js'
 import * as THREE from 'three'
@@ -13,6 +13,13 @@ import {
   EXPLODE_MAX_DISTANCE,
   prepareSceneParts,
 } from '../lib/partSegmentation.js'
+import { RiggedModelHost } from './RiggedModelHost.jsx'
+import {
+  advanceScanShaderTime,
+  createProceduralClayMatcapTexture,
+  createShaderModeMaterial,
+  createWireOverlayMaterial,
+} from './shaderModes.js'
 
 const LazySplatStageBundle = lazy(() => import('./SplatAsset.jsx'))
 
@@ -74,6 +81,7 @@ export function GeneratedGlbModel({
   sourceModelUrl = '',
   proofMode,
   viewMode = 'solid',
+  shaderMode = 'pbr',
   clippingConfig = null,
   explodeFactor = 0,
   spatialSplitEnabled = false,
@@ -81,6 +89,8 @@ export function GeneratedGlbModel({
   hiddenPartIds = null,
   isolatedPartId = '',
   orientation = null,
+  rigConfig = null,
+  language = 'en',
   onSelect,
   onSelectPart,
   onSceneMetrics,
@@ -166,6 +176,7 @@ export function GeneratedGlbModel({
         node.material = Array.isArray(node.material)
           ? node.material.map((material) => prepareMaterial(material))
           : prepareMaterial(node.material)
+        node.userData.__baseMaterial = node.material
       }
     })
 
@@ -184,8 +195,54 @@ export function GeneratedGlbModel({
 
   // Apply live clipping plane & part highlight in-place on cloned materials without rebuilding geometries (M1)
   useEffect(() => {
+    if (shaderMode && shaderMode !== 'pbr' && viewMode !== 'layers') return
     applyLiveMaterialStyling(object, { viewMode, clippingPlane, selectedPartId })
-  }, [clippingPlane, object, selectedPartId, viewMode])
+  }, [clippingPlane, object, selectedPartId, shaderMode, viewMode])
+
+  // Apply procedural shader enhancement modes (Clay/Fresnel/Triplanar/Wire+Solid/Scan) with 0 geometry rebuild & strict disposal
+  useEffect(() => {
+    if (!shaderMode || shaderMode === 'pbr' || viewMode === 'layers' || rigConfig?.enabled) return undefined
+    const clayTex = shaderMode === 'clay' ? createProceduralClayMatcapTexture(256) : null
+    const overrideMat = createShaderModeMaterial(shaderMode, { clayMatcapTexture: clayTex })
+    const wireMat = shaderMode === 'wireOverlay' ? createWireOverlayMaterial() : null
+    const wireOverlays = []
+
+    if (overrideMat) {
+      overrideMat.clippingPlanes = clippingPlane ? [clippingPlane] : []
+      if (wireMat) {
+        wireMat.clippingPlanes = clippingPlane ? [clippingPlane] : []
+      }
+      object.traverse((node) => {
+        if (!node.isMesh || node.userData?.__isWireOverlay) return
+        node.material = overrideMat
+        if (wireMat && node.geometry) {
+          const overlay = new THREE.Mesh(node.geometry, wireMat)
+          overlay.userData.__isWireOverlay = true
+          overlay.renderOrder = 12
+          node.add(overlay)
+          wireOverlays.push(overlay)
+        }
+      })
+    }
+
+    return () => {
+      wireOverlays.forEach((ov) => ov.parent?.remove(ov))
+      object.traverse((node) => {
+        if (node.isMesh && !node.userData?.__isWireOverlay && node.userData.__baseMaterial) {
+          node.material = node.userData.__baseMaterial
+        }
+      })
+      overrideMat?.dispose?.()
+      wireMat?.dispose?.()
+      clayTex?.dispose?.()
+    }
+  }, [clippingPlane, object, rigConfig?.enabled, shaderMode, viewMode])
+
+  useFrame((state) => {
+    if (shaderMode === 'scan' && !rigConfig?.enabled) {
+      advanceScanShaderTime(object, state.clock.elapsedTime)
+    }
+  })
 
   // Track active GLB scene root for automation/export and clear ref immediately on unmount or model switch (M2)
   useEffect(() => {
@@ -232,6 +289,28 @@ export function GeneratedGlbModel({
   }, [metrics, modelUrl, onModelReady, onPartsDetected, onSceneMetrics, parts, sourceModelUrl, syntheticSplit])
 
   const [pitchRad, yawRad, rollRad] = orientationToRadians(orientation)
+  const useRiggedHost = Boolean(rigConfig?.enabled)
+
+  if (useRiggedHost) {
+    return (
+      <RiggedModelHost
+        sourceScene={gltf.scene}
+        nativeAnimations={gltf.animations || []}
+        shaderMode={shaderMode}
+        orientation={orientation}
+        proofMode={proofMode}
+        activeClipId={rigConfig.activeClipId || 'idle'}
+        playing={rigConfig.playing ?? true}
+        loop={rigConfig.loop ?? true}
+        speed={rigConfig.speed || 1}
+        seekSignal={rigConfig.seekSignal || null}
+        showSkeleton={rigConfig.showSkeleton ?? true}
+        language={language}
+        onRigReady={rigConfig.onRigReady}
+        onTimeUpdate={rigConfig.onTimeUpdate}
+      />
+    )
+  }
 
   return (
     <group
@@ -384,6 +463,7 @@ export function AssetStage({
   resolvedHybridSplatUrl = '',
   proofMode = false,
   viewMode = 'solid',
+  shaderMode = 'pbr',
   clippingConfig = null,
   explodeFactor = 0,
   spatialSplitEnabled = false,
@@ -391,6 +471,7 @@ export function AssetStage({
   hiddenPartIds = null,
   isolatedPartId = '',
   orientation = null,
+  rigConfig = null,
   environmentPreset = 'studio',
   language = 'en',
   onSelect,
@@ -446,6 +527,7 @@ export function AssetStage({
                 sourceModelUrl={generatedModelUrl}
                 proofMode={proofMode}
                 viewMode={viewMode}
+                shaderMode={shaderMode}
                 clippingConfig={clippingConfig}
                 explodeFactor={explodeFactor}
                 spatialSplitEnabled={spatialSplitEnabled}
@@ -453,6 +535,8 @@ export function AssetStage({
                 hiddenPartIds={hiddenPartIds}
                 isolatedPartId={isolatedPartId}
                 orientation={orientation}
+                rigConfig={rigConfig}
+                language={language}
                 onSelect={onSelect}
                 onSelectPart={onSelectPart}
                 onSceneMetrics={onSceneMetrics}

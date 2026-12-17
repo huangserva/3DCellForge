@@ -1,5 +1,5 @@
-import { useCallback, useEffect, useMemo, useState } from 'react'
-import { Box, Camera, CircleDot, Eye, Film, Gauge, Grid2x2, Layers3, Move3D, RotateCcw, Scissors, Upload } from 'lucide-react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { Bone, Box, Camera, CircleDot, Eye, Film, Gauge, Grid2x2, Layers3, Move3D, Plug, RotateCcw, Scissors, Sparkles, Upload } from 'lucide-react'
 import { getCell, getGeneratedModelUrl, getOrganelleDetail } from '../domain/cellCatalog.js'
 import { t } from '../i18n/messages.js'
 import { getSceneProfile } from '../lib/assetIntelligence.js'
@@ -20,6 +20,9 @@ import { formatSplatCount, isSplatUrl } from '../lib/splatUtils.js'
 import { canUseWebGL } from '../lib/webgl.js'
 import { create3dSegmentTask, getProviderLabel, waitFor3dModel, apiUrl } from '../services/modelApi.js'
 import { CellFallback, CellScene, CinematicLayerVisual, ViewerErrorBoundary } from '../viewer/CellViewer.jsx'
+import { SHADER_MODE_OPTIONS } from '../viewer/shaderModes.js'
+import { AutoRigPanel } from './AutoRigPanel.jsx'
+import { BlenderMcpPanel } from './BlenderMcpPanel.jsx'
 import { FourViewQaPanel } from './FourViewQaPanel.jsx'
 import { PartsSectionPanel } from './PartsSectionPanel.jsx'
 
@@ -78,6 +81,10 @@ export function CenterStage({
   environmentPreset = 'studio',
   postFxEnabled = true,
   rendererBackend = 'webgl2',
+  rendererStatus = null,
+  onRendererStatus = null,
+  blenderHealth = null,
+  onRefreshBlenderHealth = null,
   language = 'en',
   screenshotScale = 1,
   customCells,
@@ -107,6 +114,28 @@ export function CenterStage({
   const [modelMetrics, setModelMetrics] = useState(null)
   const [partsPanelOpen, setPartsPanelOpen] = useState(false)
   const [qaPanelOpen, setQaPanelOpen] = useState(false)
+  const [rigPanelOpen, setRigPanelOpen] = useState(false)
+  const [blenderPanelOpen, setBlenderPanelOpen] = useState(false)
+  const [shaderModeState, setShaderModeState] = useState({ cellId: '', mode: 'pbr' })
+  const [rigUiState, setRigUiState] = useState({
+    cellId: '',
+    enabled: false,
+    activeClipId: 'idle',
+    playing: true,
+    loop: true,
+    speed: 1,
+    showSkeleton: true,
+    seekSignal: null,
+  })
+  const [rigMetaState, setRigMetaState] = useState({
+    cellId: '',
+    boneCount: 0,
+    hasNativeAnimations: false,
+    clips: [],
+  })
+  const [rigTimeState, setRigTimeState] = useState({ cellId: '', currentTime: 0, duration: 2.4 })
+  const [rigExporting, setRigExporting] = useState(false)
+  const rigExporterRef = useRef(null)
   const [modelToolState, setModelToolState] = useState({
     cellId: '',
     spatialSplitEnabled: false,
@@ -121,6 +150,88 @@ export function CenterStage({
   const [hybridSplatState, setHybridSplatState] = useState({ cellId: '', enabled: false })
   const [stageApi, setStageApi] = useState(null)
   const hybridSplatEnabled = hybridSplatState.cellId === selectedCell && hybridSplatState.enabled
+  const shaderMode = shaderModeState.cellId === selectedCell ? shaderModeState.mode : 'pbr'
+  const activeRigUi = rigUiState.cellId === selectedCell
+    ? rigUiState
+    : {
+        cellId: selectedCell,
+        enabled: false,
+        activeClipId: 'idle',
+        playing: true,
+        loop: true,
+        speed: 1,
+        showSkeleton: true,
+        seekSignal: null,
+      }
+  const activeRigMeta = rigMetaState.cellId === selectedCell
+    ? rigMetaState
+    : { cellId: selectedCell, boneCount: 0, hasNativeAnimations: false, clips: [] }
+  const activeRigTime = rigTimeState.cellId === selectedCell
+    ? rigTimeState
+    : { cellId: selectedCell, currentTime: 0, duration: 2.4 }
+
+  const patchRigUi = useCallback((updater) => {
+    setRigUiState((prev) => {
+      const base = prev.cellId === selectedCell
+        ? prev
+        : {
+            cellId: selectedCell,
+            enabled: false,
+            activeClipId: 'idle',
+            playing: true,
+            loop: true,
+            speed: 1,
+            showSkeleton: true,
+            seekSignal: null,
+          }
+      const nextPatch = typeof updater === 'function' ? updater(base) : updater
+      return { ...base, ...nextPatch, cellId: selectedCell }
+    })
+  }, [selectedCell])
+
+  const handleRigReady = useCallback((info) => {
+    if (!info) {
+      rigExporterRef.current = null
+      setRigMetaState({ cellId: selectedCell, boneCount: 0, hasNativeAnimations: false, clips: [] })
+      return
+    }
+    rigExporterRef.current = info.exportGlb || null
+    setRigMetaState({
+      cellId: selectedCell,
+      boneCount: info.boneCount || 0,
+      hasNativeAnimations: Boolean(info.hasNativeAnimations),
+      clips: info.clips || [],
+    })
+    if (info.clips?.length) {
+      setRigTimeState({ cellId: selectedCell, currentTime: 0, duration: info.clips[0].duration || 2.4 })
+    }
+  }, [selectedCell])
+
+  const handleRigTimeUpdate = useCallback((currentTime, duration) => {
+    setRigTimeState({ cellId: selectedCell, currentTime, duration })
+  }, [selectedCell])
+
+  const rigConfig = useMemo(() => ({
+    enabled: activeRigUi.enabled,
+    activeClipId: activeRigUi.activeClipId,
+    playing: activeRigUi.playing,
+    loop: activeRigUi.loop,
+    speed: activeRigUi.speed,
+    seekSignal: activeRigUi.seekSignal,
+    showSkeleton: activeRigUi.showSkeleton,
+    onRigReady: handleRigReady,
+    onTimeUpdate: handleRigTimeUpdate,
+  }), [
+    activeRigUi.activeClipId,
+    activeRigUi.enabled,
+    activeRigUi.loop,
+    activeRigUi.playing,
+    activeRigUi.seekSignal,
+    activeRigUi.showSkeleton,
+    activeRigUi.speed,
+    handleRigReady,
+    handleRigTimeUpdate,
+  ])
 
   const activeToolState = modelToolState.cellId === selectedCell
     ? modelToolState
@@ -173,11 +284,17 @@ export function CenterStage({
   const webglAvailable = canUseWebGL()
   const generationPending = cell.custom && !generatedModelUrl && generation?.status && !['failed', 'local'].includes(generation.status)
   const generationFailed = cell.custom && !generatedModelUrl && generation?.status === 'failed'
+  const backendTag = rendererStatus?.actualBackend === 'webgpu'
+    ? 'WebGPU'
+    : rendererStatus?.fallback
+    ? 'WebGL2 Fallback'
+    : 'WebGL2'
+  const shaderTag = shaderMode !== 'pbr' ? ` · ${SHADER_MODE_OPTIONS.find((item) => item.id === shaderMode)?.label || shaderMode}` : ''
   const stageStatusText = isCinematicCell
     ? `JS image relief · ${effectiveAutoRotate ? 'Auto orbit' : 'Manual orbit'} · ${effectiveStatusMode}`
     : is3dgsAsset
-    ? `Spark.js 3DGS live splat · ${effectiveAutoRotate || effectiveProofMode ? 'Auto rotate' : 'Manual orbit'}`
-    : `${generatedModelUrl ? `${generationProviderLabel} GLB loaded` : generationFailed ? `${generationProviderLabel} failed; source image shown` : referenceImageUrl ? `${generationProviderLabel} ${generation?.status || 'pending'}` : webglAvailable ? 'WebGL live 3D' : 'Fallback image'} · ${effectiveAutoRotate || effectiveProofMode ? 'Auto rotate' : 'Manual orbit'} · ${effectiveStatusMode}`
+    ? `Spark.js 3DGS live splat · ${backendTag} · ${effectiveAutoRotate || effectiveProofMode ? 'Auto rotate' : 'Manual orbit'}`
+    : `${generatedModelUrl ? `${generationProviderLabel} GLB loaded` : generationFailed ? `${generationProviderLabel} failed; source image shown` : referenceImageUrl ? `${generationProviderLabel} ${generation?.status || 'pending'}` : webglAvailable ? `${backendTag} live 3D` : 'Fallback image'} · ${backendTag}${shaderTag} · ${effectiveAutoRotate || effectiveProofMode ? 'Auto rotate' : 'Manual orbit'} · ${effectiveStatusMode}`
   const referenceLabel = language === 'zh'
     ? (isCinematicCell ? t(language, 'sourceImageForRelief') : `${generationProviderLabel} ${t(language, 'sourceImageFor3d')}`)
     : isCinematicCell
@@ -312,12 +429,28 @@ export function CenterStage({
     onNotify(next ? `Showing ${detail.title} with model shell` : 'All structures visible')
   }
 
+  async function handleExportRiggedGlb() {
+    if (!rigExporterRef.current || rigExporting) return
+    setRigExporting(true)
+    try {
+      const result = await rigExporterRef.current(`${selectedCell}-rigged.glb`)
+      const kb = Math.max(1, Math.round((result?.bytes || 0) / 1024))
+      onNotify(`${t(language, 'autoRigExportDoneToast')} (${kb} KB)`)
+    } catch (error) {
+      onNotify(error instanceof Error ? error.message : 'Rigged GLB export failed')
+    } finally {
+      setRigExporting(false)
+    }
+  }
+
   function handleResetView() {
     setAutoRotate(false)
     setIsIsolated(false)
     setHideOthers(false)
     setProofMode(false)
     setViewMode('solid')
+    setShaderModeState({ cellId: selectedCell, mode: 'pbr' })
+    patchRigUi({ enabled: false, activeClipId: 'idle', playing: true })
     patchToolState((prev) => ({
       explodeFactor: 0,
       clippingConfig: { ...prev.clippingConfig, enabled: false },
@@ -385,6 +518,31 @@ export function CenterStage({
       />
       {demoMode && <PresentationMotionField profile={sceneProfile.id} />}
       {demoMode && <DemoShowcaseOverlay cell={cell} quality={quality} referenceImageUrl={referenceImageUrl} motionProfile={motionProfile} sceneProfile={sceneProfile} />}
+      {!demoMode && generatedModelUrl && !is3dgsAsset && !isCinematicCell && (
+        <div className="shader-mode-bar" role="group" aria-label={t(language, 'shaderModeLabel')}>
+          <span className="shader-bar-label">
+            <Sparkles size={12} />
+            {t(language, 'shaderModeLabel')}
+          </span>
+          {SHADER_MODE_OPTIONS.map((mode) => {
+            const label = language === 'zh' ? mode.zhLabel : mode.label
+            return (
+              <button
+                key={mode.id}
+                type="button"
+                className={shaderMode === mode.id ? 'active' : ''}
+                onClick={() => {
+                  setShaderModeState({ cellId: selectedCell, mode: mode.id })
+                  onNotify(`${t(language, 'shaderModeToast')}: ${label}`)
+                }}
+                title={mode.description}
+              >
+                {label}
+              </button>
+            )
+          })}
+        </div>
+      )}
       {!demoMode && <ModelQualityCard quality={quality} language={language} />}
       <div className={`cell-viewer ${effectiveViewMode} ${effectiveIsolated ? 'is-isolated' : ''} ${generatedModelUrl ? 'has-glb' : ''} ${webglAvailable ? 'webgl-ready' : ''} ${isCinematicCell ? 'cinematic-viewer' : ''}`}>
         <ViewerErrorBoundary resetKey={viewerResetKey} onError={handleViewerError} fallback={viewerFallback}>
@@ -409,7 +567,7 @@ export function CenterStage({
               )}
               {webglAvailable && !generationFailed && (
                 <CellScene
-                  key={`${resetNonce}-${rendererBackend}`}
+                  key={`${resetNonce}`}
                   selectedCell={selectedCell}
                   modelCellId={modelCellId}
                   referenceImageUrl={referenceImageUrl}
@@ -421,6 +579,7 @@ export function CenterStage({
                   hideOthers={effectiveHideOthers}
                   proofMode={effectiveProofMode}
                   viewMode={effectiveViewMode}
+                  shaderMode={demoMode ? 'pbr' : shaderMode}
                   renderQuality={renderQuality}
                   environmentPreset={environmentPreset}
                   postFxEnabled={postFxEnabled}
@@ -434,6 +593,7 @@ export function CenterStage({
                   hiddenPartIds={demoMode ? [] : hiddenPartIds}
                   isolatedPartId={demoMode ? '' : isolatedPartId}
                   orientation={orientation}
+                  rigConfig={demoMode ? null : rigConfig}
                   language={language}
                   onSelectOrganelle={setSelectedOrganelle}
                   onSelectPart={(partId) => patchToolState({ selectedPartId: partId })}
@@ -442,6 +602,7 @@ export function CenterStage({
                   onPartsDetected={handlePartsDetected}
                   onEnsureSpatialSplit={handleEnsureSpatialSplit}
                   onStageApiReady={handleStageApiBridge}
+                  onRendererStatus={onRendererStatus}
                 />
               )}
             </>
@@ -526,6 +687,51 @@ export function CenterStage({
           onNotify={onNotify}
         />
       )}
+      {!demoMode && !is3dgsAsset && (
+        <AutoRigPanel
+          key={`rig-${selectedCell}`}
+          open={rigPanelOpen}
+          hasGlb={Boolean(generatedModelUrl) && !is3dgsAsset}
+          rigEnabled={activeRigUi.enabled}
+          hasNativeAnimations={activeRigMeta.hasNativeAnimations}
+          boneCount={activeRigMeta.boneCount}
+          clips={activeRigMeta.clips}
+          activeClipId={activeRigUi.activeClipId}
+          playing={activeRigUi.playing}
+          loop={activeRigUi.loop}
+          speed={activeRigUi.speed}
+          currentTime={activeRigTime.currentTime}
+          duration={activeRigTime.duration}
+          showSkeleton={activeRigUi.showSkeleton}
+          exporting={rigExporting}
+          language={language}
+          onToggleRig={(enabled) => {
+            patchRigUi({ enabled, playing: true })
+            if (enabled) onNotify(t(language, 'autoRigReadyToast'))
+          }}
+          onSelectClip={(clipId) => patchRigUi({ activeClipId: clipId, playing: true })}
+          onTogglePlay={() => patchRigUi((prev) => ({ playing: !prev.playing }))}
+          onToggleLoop={() => patchRigUi((prev) => ({ loop: !prev.loop }))}
+          onChangeSpeed={(speed) => patchRigUi({ speed })}
+          onSeekTime={(time) => patchRigUi({ seekSignal: { time, nonce: Date.now() } })}
+          onToggleSkeleton={(showSkeleton) => patchRigUi({ showSkeleton })}
+          onExportRiggedGlb={handleExportRiggedGlb}
+          onClose={() => setRigPanelOpen(false)}
+        />
+      )}
+      {!demoMode && (
+        <BlenderMcpPanel
+          key={`blender-${selectedCell}`}
+          open={blenderPanelOpen}
+          activeModelUrl={generatedModelUrl}
+          activeAssetName={cell.name}
+          blenderHealth={blenderHealth}
+          language={language}
+          onRefreshBlenderHealth={onRefreshBlenderHealth}
+          onClose={() => setBlenderPanelOpen(false)}
+          onNotify={onNotify}
+        />
+      )}
       <div className="stage-status">
         {stageStatusText}
       </div>
@@ -574,10 +780,27 @@ export function CenterStage({
             onClick={() => {
               setPartsPanelOpen((v) => !v)
               setQaPanelOpen(false)
+              setRigPanelOpen(false)
+              setBlenderPanelOpen(false)
             }}
           >
             <Scissors size={14} />
             {t(language, 'partsAndCut')}
+          </button>
+        )}
+        {!is3dgsAsset && generatedModelUrl && (
+          <button
+            type="button"
+            className={rigPanelOpen || activeRigUi.enabled ? 'active' : ''}
+            onClick={() => {
+              setRigPanelOpen((v) => !v)
+              setPartsPanelOpen(false)
+              setQaPanelOpen(false)
+              setBlenderPanelOpen(false)
+            }}
+          >
+            <Bone size={14} />
+            {t(language, 'autoRigBtn')}
           </button>
         )}
         <button
@@ -586,10 +809,27 @@ export function CenterStage({
           onClick={() => {
             setQaPanelOpen((v) => !v)
             setPartsPanelOpen(false)
+            setRigPanelOpen(false)
+            setBlenderPanelOpen(false)
           }}
         >
           <Grid2x2 size={14} />
           {t(language, 'qaButton')}
+        </button>
+        <button
+          type="button"
+          className={blenderPanelOpen ? 'active' : ''}
+          onClick={() => {
+            const next = !blenderPanelOpen
+            setBlenderPanelOpen(next)
+            setPartsPanelOpen(false)
+            setQaPanelOpen(false)
+            setRigPanelOpen(false)
+            if (next) onRefreshBlenderHealth?.()
+          }}
+        >
+          <Plug size={14} />
+          {t(language, 'blenderMcpBtn')}
         </button>
         {generatedModelUrl && !is3dgsAsset && (
           <button

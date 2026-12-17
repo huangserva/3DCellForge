@@ -12,6 +12,8 @@ import { createLocalTrellis2Task, getLocalTrellis2Health, getLocalTrellis2Task }
 import { createRodinTask, getRodinHealth, getRodinTask } from './server/providers/rodin.mjs'
 import { createTripoSegmentTask, createTripoTask, getTripoHealth, getTripoTask } from './server/providers/tripo.mjs'
 import { analyzeAssetImage, getVisionHealth, inspectFourViewQa } from './server/providers/vision.mjs'
+import { getAutoRigProviderHealth, requestCloudAutoRig } from './server/providers/autorig.mjs'
+import { getBlenderBridgeConfigSummary, probeBlenderBridgeHealth, sendLocalAssetToBlender } from './server/providers/blender-bridge.mjs'
 
 const DEFAULT_GENERATION_PROVIDER = 'rodin'
 
@@ -51,6 +53,8 @@ const server = http.createServer(async (request, response) => {
           vision: getVisionHealth(),
           'local-trellis2': getLocalTrellis2Health(),
           'local-sharp': getLocalSharpHealth(),
+          autorig: getAutoRigProviderHealth(),
+          blender: getBlenderBridgeConfigSummary(),
         },
       }
       sendJson(response, 200, payload)
@@ -63,6 +67,42 @@ const server = http.createServer(async (request, response) => {
       const health = await probeLocalGpuHealth()
       sendJson(response, 200, health)
       await logEvent('info', 'local_gpu.health', { requestId, online: health.online, busy: health.busy, durationMs: Date.now() - startedAt })
+      return
+    }
+
+    if (request.method === 'GET' && url.pathname === '/api/blender/health') {
+      assertLocalDiagnosticsRequest(request)
+      const health = await probeBlenderBridgeHealth()
+      sendJson(response, 200, health)
+      await logEvent('info', 'blender.health', { requestId, online: health.online, durationMs: Date.now() - startedAt })
+      return
+    }
+
+    if (request.method === 'POST' && url.pathname === '/api/blender/send') {
+      assertLocalDiagnosticsRequest(request)
+      const payload = await readJsonBody(request)
+      const result = await sendLocalAssetToBlender(payload)
+      sendJson(response, 200, result)
+      await logEvent('info', 'blender.send.success', {
+        requestId,
+        fileName: result.fileName,
+        bytes: result.bytes,
+        durationMs: Date.now() - startedAt,
+      })
+      return
+    }
+
+    if (request.method === 'POST' && url.pathname === '/api/3d/autorig') {
+      assertLocalDiagnosticsRequest(request)
+      const payload = await readJsonBody(request)
+      const result = await requestCloudAutoRig(payload)
+      sendJson(response, 200, result)
+      await logEvent('info', 'autorig.request', {
+        requestId,
+        mode: result.mode,
+        status: result.status,
+        durationMs: Date.now() - startedAt,
+      })
       return
     }
 

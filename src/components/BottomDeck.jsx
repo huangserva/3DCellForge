@@ -1,5 +1,5 @@
 import { useRef } from 'react'
-import { Box, Copy, Cpu, Image, RefreshCw, Upload } from 'lucide-react'
+import { Box, Copy, Cpu, Image, RefreshCw, Scissors, Upload } from 'lucide-react'
 
 import { GENERATION_MODE_OPTIONS } from '../config/appConfig.js'
 import { MICROSCOPE_IMAGES } from '../domain/cellData.js'
@@ -21,6 +21,7 @@ export function BottomDeck({
   customCells,
   latestUploadCell,
   onUploadImage,
+  onOpenPreprocess,
   onCompare,
   onOpenGenerationCell,
   onNotify,
@@ -52,7 +53,18 @@ export function BottomDeck({
       <div className="panel media-panel">
         <header className="panel-title">
           <span>{t(language, 'assetSource')}</span>
-          <small>{latestUploadCell ? 5 : 4}</small>
+          <div className="panel-title-actions">
+            <button
+              type="button"
+              className="preprocess-trigger-btn"
+              onClick={() => onOpenPreprocess?.()}
+              title={t(language, 'preprocessTitle')}
+            >
+              <Scissors size={12} />
+              {t(language, 'preprocessOpenBtn')}
+            </button>
+            <small>{latestUploadCell ? 5 : 4}</small>
+          </div>
         </header>
         <div className="generation-mode-row">
           <span>{t(language, 'provider')}</span>

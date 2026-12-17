@@ -1166,6 +1166,7 @@ export function CellScene({
   hideOthers,
   proofMode,
   viewMode = 'layers',
+  shaderMode = 'pbr',
   renderQuality = 'balanced',
   environmentPreset = 'studio',
   postFxEnabled = true,
@@ -1179,6 +1180,7 @@ export function CellScene({
   hiddenPartIds = null,
   isolatedPartId = '',
   orientation = null,
+  rigConfig = null,
   language = 'en',
   onSelectOrganelle,
   onSelectPart,
@@ -1187,14 +1189,23 @@ export function CellScene({
   onPartsDetected = null,
   onEnsureSpatialSplit = null,
   onStageApiReady = null,
+  onRendererStatus = null,
 }) {
   const isPlant = modelCellId === 'plant'
   const presentationRoot = useRef(null)
   const exportRoot = useRef(null)
+  const [actualRendererBackend, setActualRendererBackend] = useState('webgl2')
   const envConfig = getEnvironmentPreset(environmentPreset)
   const isSplatAsset = isSplatUrl(generatedModelUrl)
   const hasAnySplat = isSplatAsset || Boolean(hybridSplatUrl)
-  const effectivePostFx = postFxEnabled && !hasAnySplat
+  const effectivePostFx = postFxEnabled && !hasAnySplat && actualRendererBackend !== 'webgpu'
+
+  function handleRendererStatus(status) {
+    if (status?.actualBackend) {
+      setActualRendererBackend(status.actualBackend)
+    }
+    onRendererStatus?.(status)
+  }
 
   if (!canUseWebGL()) return null
 
@@ -1209,9 +1220,11 @@ export function CellScene({
       camera={{ position: DEFAULT_CELL_CAMERA_POSITION, fov: 35 }}
       renderQuality={renderQuality}
       rendererBackend={rendererBackend}
+      requiresWebGl2={hasAnySplat}
       postFxEnabled={effectivePostFx}
       presentationMode={presentationMode}
       backgroundColor={envConfig.background}
+      onRendererStatus={handleRendererStatus}
       fallback={<CellFallback selectedCell={selectedCell} modelCellId={modelCellId} referenceImageUrl={referenceImageUrl} selectedOrganelle={selectedOrganelle} onSelectOrganelle={onSelectOrganelle} />}
     >
       <StudioEnvironments preset={environmentPreset} resolution={renderQuality === 'high' ? 256 : 128} />
@@ -1230,6 +1243,7 @@ export function CellScene({
           resolvedHybridSplatUrl={hybridSplatUrl ? apiUrl(hybridSplatUrl) : ''}
           proofMode={proofMode}
           viewMode={viewMode}
+          shaderMode={shaderMode}
           clippingConfig={clippingConfig}
           explodeFactor={explodeFactor}
           spatialSplitEnabled={spatialSplitEnabled}
@@ -1237,6 +1251,7 @@ export function CellScene({
           hiddenPartIds={hiddenPartIds}
           isolatedPartId={isolatedPartId}
           orientation={orientation}
+          rigConfig={rigConfig}
           environmentPreset={environmentPreset}
           language={language}
           onSelect={onSelectOrganelle}
@@ -1252,7 +1267,7 @@ export function CellScene({
       <PostFx
         enabled={effectivePostFx}
         renderQuality={renderQuality}
-        rendererBackend={rendererBackend}
+        rendererBackend={actualRendererBackend}
         resetKey={`${selectedCell}-${generatedModelUrl}`}
       />
       <OrbitControls

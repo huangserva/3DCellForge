@@ -41,6 +41,7 @@ import {
   create3dGeneration,
   get3dApiHealth,
   get3dServerLogs,
+  getBlenderBridgeHealth,
   getLocalGpuHealth,
   getProviderLabel,
   getProviderPlan,
@@ -53,6 +54,7 @@ import { BottomDeck } from './components/BottomDeck.jsx'
 import { CenterStage } from './components/CenterStage.jsx'
 import { DetailPanel } from './components/DetailPanel.jsx'
 import { LeftSidebar } from './components/LeftSidebar.jsx'
+import { PreprocessWorkshopModal } from './components/PreprocessWorkshopModal.jsx'
 import { StatusToast } from './components/StatusToast.jsx'
 import { StudioHeader } from './components/StudioHeader.jsx'
 import { VideoExportModal } from './components/VideoExportModal.jsx'
@@ -139,6 +141,8 @@ function App() {
   const [arenaLeftId, setArenaLeftId] = useState('tripo-plant-test')
   const [arenaRightId, setArenaRightId] = useState('tripo-epithelial-test')
   const [videoExportOpen, setVideoExportOpen] = useState(false)
+  const [preprocessOpen, setPreprocessOpen] = useState(false)
+  const [rendererStatus, setRendererStatus] = useState(null)
   const [orientations, setOrientations] = useState(() => loadStoredValue(ORIENTATIONS_STORAGE_KEY, {}))
   const [stageApi, setStageApi] = useState(null)
   const [arenaApi, setArenaApi] = useState(null)
@@ -159,11 +163,24 @@ function App() {
   const resumedTaskIdsRef = useRef(new Set())
   const [apiHealth, setApiHealth] = useState(null)
   const [localGpuHealth, setLocalGpuHealth] = useState(null)
+  const [blenderHealth, setBlenderHealth] = useState(null)
   const [serverLogs, setServerLogs] = useState({ entries: [], file: '', size: 0 })
   const [projects, setProjects] = useState([])
   const [modelLibraryHydrated, setModelLibraryHydrated] = useState(false)
   const allCells = useMemo(() => getAllCells(customCells), [customCells])
   const latestUploadCell = useMemo(() => customCells.find((cell) => cell.custom && !cell.reference), [customCells])
+  const refreshBlenderHealth = useCallback(async () => {
+    try {
+      const health = await getBlenderBridgeHealth()
+      setBlenderHealth(health)
+    } catch {
+      setBlenderHealth({
+        online: false,
+        bridgeHost: '127.0.0.1:8795',
+        error: 'Blender bridge offline',
+      })
+    }
+  }, [])
   const refreshLocalGpuHealth = useCallback(async () => {
     try {
       const health = await getLocalGpuHealth()
@@ -1243,6 +1260,14 @@ function App() {
     }))
   }
 
+  function handleToggleRendererBackend() {
+    setSettings((current) => {
+      const next = current.rendererBackend === 'webgpu' ? 'webgl2' : 'webgpu'
+      setToast(next === 'webgpu' ? 'Requested WebGPU backend (auto-fallback to WebGL2 if unavailable)' : 'Switched to WebGL2 backend')
+      return { ...current, rendererBackend: next }
+    })
+  }
+
   function handleOpenCompare(cellId) {
     setCompareCell(cellId)
     setActivePanel('Compare')
@@ -1258,6 +1283,9 @@ function App() {
           arenaMode={arenaMode}
           demoMode={demoMode}
           language={settings.language}
+          rendererBackend={settings.rendererBackend}
+          rendererStatus={rendererStatus}
+          onToggleRendererBackend={handleToggleRendererBackend}
           onToggleArenaMode={toggleArenaMode}
           onToggleDemoMode={toggleDemoMode}
           onNotify={setToast}
@@ -1354,6 +1382,10 @@ function App() {
               environmentPreset={settings.environmentPreset}
               postFxEnabled={settings.postFxEnabled}
               rendererBackend={settings.rendererBackend}
+              rendererStatus={rendererStatus}
+              onRendererStatus={setRendererStatus}
+              blenderHealth={blenderHealth}
+              onRefreshBlenderHealth={refreshBlenderHealth}
               language={settings.language}
               screenshotScale={settings.screenshotScale}
               customCells={customCells}
@@ -1429,6 +1461,7 @@ function App() {
               language={settings.language}
               onGenerationModeChange={(generationMode) => setSettings((current) => ({ ...current, generationMode }))}
               onUploadImage={handleUploadImage}
+              onOpenPreprocess={() => setPreprocessOpen(true)}
               compareCell={compareCell}
               customCells={customCells}
               onCompare={handleOpenCompare}
@@ -1438,6 +1471,14 @@ function App() {
           </div>
         </div>
         )}
+        <PreprocessWorkshopModal
+          key={preprocessOpen ? 'preprocess-open' : 'preprocess-closed'}
+          open={preprocessOpen}
+          language={settings.language}
+          onSendCutoutTo3d={handleUploadImage}
+          onClose={() => setPreprocessOpen(false)}
+          onNotify={setToast}
+        />
         <VideoExportModal
           key={`${arenaMode ? 'arena' : 'stage'}-${videoExportOpen ? 'open' : 'closed'}`}
           open={videoExportOpen}
