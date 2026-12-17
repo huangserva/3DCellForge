@@ -1,12 +1,37 @@
-import { BookOpen, Box, ChevronDown, Grid3X3, Library, MonitorPlay, ScrollText, Settings } from 'lucide-react'
+import { BookOpen, Box, ChevronDown, Columns2, Cpu, Grid3X3, Library, MonitorPlay, ScrollText, Settings } from 'lucide-react'
 import { t } from '../i18n/messages.js'
 
-export function StudioHeader({ activePanel, setActivePanel, demoMode, language = 'en', onToggleDemoMode, onNotify }) {
+export function StudioHeader({
+  activePanel,
+  setActivePanel,
+  arenaMode = false,
+  demoMode,
+  language = 'en',
+  rendererBackend = 'webgl2',
+  rendererStatus = null,
+  onToggleRendererBackend,
+  onToggleArenaMode,
+  onToggleDemoMode,
+  onNotify,
+}) {
   function openPanel(panel) {
     const next = activePanel === panel ? null : panel
     setActivePanel(next)
     onNotify(next ? `${panel} opened` : `${panel} closed`)
   }
+
+  const actualBackend = rendererStatus?.actualBackend || (rendererBackend === 'webgpu' ? 'webgl2' : 'webgl2')
+  const isFallback = Boolean(rendererStatus?.fallback)
+  const backendLabel = actualBackend === 'webgpu'
+    ? t(language, 'rendererWebGpu')
+    : isFallback
+    ? t(language, 'rendererFallback')
+    : t(language, 'rendererWebGl2')
+  const backendBadgeClass = actualBackend === 'webgpu'
+    ? 'renderer-backend-badge webgpu'
+    : isFallback
+    ? 'renderer-backend-badge fallback'
+    : 'renderer-backend-badge webgl2'
 
   return (
     <header className="studio-header">
@@ -40,15 +65,31 @@ export function StudioHeader({ activePanel, setActivePanel, demoMode, language =
           <Settings size={15} />
           {t(language, 'navSettings')}
         </button>
+        <button type="button" className={arenaMode ? 'active' : ''} onClick={onToggleArenaMode}>
+          <Columns2 size={15} />
+          {t(language, 'navArena')}
+        </button>
         <button type="button" className={demoMode ? 'active' : ''} onClick={onToggleDemoMode}>
           <MonitorPlay size={15} />
           {t(language, 'navDemo')}
         </button>
       </nav>
-      <button type="button" className={activePanel === 'Profile' ? 'profile-button active' : 'profile-button'} onClick={() => openPanel('Profile')}>
-        <Box size={18} />
-        <ChevronDown size={13} />
-      </button>
+      <div className="header-right-cluster">
+        <button
+          type="button"
+          className={backendBadgeClass}
+          onClick={() => onToggleRendererBackend?.()}
+          title={rendererStatus?.reason ? `${t(language, 'rendererSwitchTip')} (${rendererStatus.reason})` : t(language, 'rendererSwitchTip')}
+          aria-label={backendLabel}
+        >
+          <Cpu size={13} />
+          <span>{backendLabel}</span>
+        </button>
+        <button type="button" className={activePanel === 'Profile' ? 'profile-button active' : 'profile-button'} onClick={() => openPanel('Profile')}>
+          <Box size={18} />
+          <ChevronDown size={13} />
+        </button>
+      </div>
     </header>
   )
 }

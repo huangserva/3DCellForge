@@ -1,4 +1,5 @@
 import { apiUrl, getProviderLabel } from '../services/modelApi.js'
+import { isSplatUrl } from './splatUtils.js'
 
 const MODEL_BYTES_CACHE = new Map()
 const MODEL_METRICS_CACHE = new Map()
@@ -98,23 +99,29 @@ export function extractSceneMetrics(scene, fileBytes = 0) {
 export function getModelQuality(cell, metrics, generationHistory = []) {
   const generation = cell.custom ? cell.generation || {} : {}
   const status = String(generation.status || (cell.custom ? 'pending' : 'built-in')).toLowerCase()
-  const hasGlb = Boolean(generation.modelUrl)
+  const hasModelUrl = Boolean(generation.modelUrl)
+  const is3dgs = generation.assetFormat === '3dgs' || metrics?.assetFormat === '3dgs' || isSplatUrl(generation.modelUrl)
+  const hasGlb = hasModelUrl && !is3dgs
   const provider = generation.provider || (cell.custom ? 'unknown' : 'built-in')
   const history = generationHistory.find((entry) => entry.cellId === cell.id && ['success', 'failed'].includes(String(entry.status).toLowerCase()))
   const durationMs = history?.durationMs
   const failed = status === 'failed'
-  const loadingMetrics = hasGlb && !metrics
+  const loadingMetrics = hasModelUrl && !metrics
   const metricError = metrics?.error || ''
   const fileBytes = metrics?.fileBytes || generation.fileBytes || getKnownModelFileBytes(generation.modelUrl) || 0
-  const effectiveMetrics = metrics ? { ...metrics, fileBytes } : null
-  const score = calculateScore({ cell, generation, metrics: effectiveMetrics, durationMs, failed, hasGlb })
+  const splatCount = metrics?.splatCount || generation.splatCount || 0
+  const effectiveMetrics = metrics ? { ...metrics, fileBytes, splatCount } : (is3dgs ? { fileBytes, splatCount, assetFormat: '3dgs' } : null)
+  const score = calculateScore({ cell, generation, metrics: effectiveMetrics, durationMs, failed, hasGlb, is3dgs })
 
   return {
     score,
-    verdict: getVerdict(score, { cell, failed, hasGlb, metricError }),
+    verdict: getVerdict(score, { cell, failed, hasGlb: hasModelUrl, is3dgs, metricError }),
     providerLabel: provider === 'built-in' ? 'Built-in' : getProviderLabel(provider),
     status,
     hasGlb,
+    is3dgs,
+    assetFormat: is3dgs ? '3dgs' : hasGlb ? 'glb' : 'starter',
+    splatCount,
     durationMs,
     loadingMetrics,
     metricError,
@@ -127,11 +134,20 @@ export function getModelQuality(cell, metrics, generationHistory = []) {
   }
 }
 
-function calculateScore({ cell, generation, metrics, durationMs, failed, hasGlb }) {
+function calculateScore({ cell, generation, metrics, durationMs, failed, hasGlb, is3dgs }) {
   if (failed) return 12
-  if (generation?.status && !['success', 'local'].includes(String(generation.status).toLowerCase()) && !hasGlb) return 38
+  if (generation?.status && !['success', 'local'].includes(String(generation.status).toLowerCase()) && !hasGlb && !is3dgs) return 38
 
   let score = cell.custom ? 28 : 68
+  if (is3dgs) {
+    score += 38
+    if ((metrics?.splatCount || 0) >= 50000) score += 22
+    else if ((metrics?.splatCount || 0) >= 5000) score += 18
+    else if ((metrics?.splatCount || 0) > 0) score += 12
+    if ((metrics?.fileBytes || 0) >= 100_000) score += 4
+    return Math.max(0, Math.min(98, Math.round(score)))
+  }
+
   if (hasGlb) score += 28
   else if (generation?.provider === 'cinematic') score += 12
 

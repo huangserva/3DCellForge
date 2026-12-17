@@ -15,6 +15,57 @@ export const TRIPO_MODEL_VERSIONS = [
 
 export const TRIPO_MODEL_VERSION_IDS = new Set(TRIPO_MODEL_VERSIONS.map((item) => item.id))
 
+export const TRIPO_SEGMENTATION_MODELS = [
+  { id: 'v2.0-20260430', label: 'Tripo Semantic Mesh Segmentation v2.0' },
+  { id: 'v1.0-20250506', label: 'Tripo Geometry Segmentation v1.0' },
+]
+export const TRIPO_SEGMENTATION_MODEL_IDS = new Set(TRIPO_SEGMENTATION_MODELS.map((item) => item.id))
+export const TRIPO_SEGMENTATION_GRANULARITIES = new Set(['simple', 'balanced', 'detailed'])
+
+export function normalizeTripoSegmentationModel(version) {
+  const raw = String(version || '').trim()
+  return TRIPO_SEGMENTATION_MODEL_IDS.has(raw) ? raw : 'v2.0-20260430'
+}
+
+export function buildTripoSegmentPayload({
+  taskId,
+  modelVersion,
+  granularity = 'balanced',
+  splitByConnectivity = true,
+} = {}) {
+  const cleanTaskId = String(taskId || '').trim()
+  if (!cleanTaskId) {
+    throw Object.assign(new Error('originalTaskId (taskId) is required for Tripo mesh segmentation.'), { status: 400 })
+  }
+  const normalizedGranularity = TRIPO_SEGMENTATION_GRANULARITIES.has(String(granularity).toLowerCase())
+    ? String(granularity).toLowerCase()
+    : 'balanced'
+
+  return {
+    type: 'mesh_segmentation',
+    original_model_task_id: cleanTaskId,
+    model_version: normalizeTripoSegmentationModel(modelVersion),
+    segmentation_granularity: normalizedGranularity,
+    split_by_connectivity: Boolean(splitByConnectivity),
+  }
+}
+
+export function buildTripoPartCompletionPayload({ taskId, partNames = [] } = {}) {
+  const cleanTaskId = String(taskId || '').trim()
+  if (!cleanTaskId) {
+    throw Object.assign(new Error('originalTaskId (taskId) is required for Tripo part completion.'), { status: 400 })
+  }
+  const normalizedParts = Array.isArray(partNames)
+    ? partNames.map((name) => String(name || '').trim()).filter(Boolean).slice(0, 32)
+    : []
+
+  return {
+    type: 'mesh_completion',
+    original_model_task_id: cleanTaskId,
+    ...(normalizedParts.length > 0 ? { part_names: normalizedParts } : {}),
+  }
+}
+
 export function normalizeTripoModelVersion(version) {
   const raw = String(version || '').trim()
   if (TRIPO_MODEL_VERSION_IDS.has(raw)) return raw
@@ -51,6 +102,41 @@ export function getTripoHealth() {
     configured: Boolean(TRIPO_API_KEY),
     modelVersion: normalizeTripoModelVersion(TRIPO_MODEL_VERSION),
     models: TRIPO_MODEL_VERSIONS,
+    segmentationModels: TRIPO_SEGMENTATION_MODELS,
+    supportsMeshSegmentation: true,
+  }
+}
+
+export async function createTripoSegmentTask(payload = {}) {
+  requireTripoKey()
+  const mode = payload.mode === 'completion' ? 'completion' : 'segmentation'
+  const requestBody = mode === 'completion'
+    ? buildTripoPartCompletionPayload({
+        taskId: payload.originalTaskId || payload.taskId,
+        partNames: payload.partNames,
+      })
+    : buildTripoSegmentPayload({
+        taskId: payload.originalTaskId || payload.taskId,
+        modelVersion: payload.modelVersion,
+        granularity: payload.granularity,
+        splitByConnectivity: payload.splitByConnectivity,
+      })
+
+  const raw = await tripoRequest('/task', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(requestBody),
+  })
+  const normalized = normalizeTaskCreateResponse(raw)
+
+  return {
+    provider: 'tripo',
+    kind: mode === 'completion' ? 'mesh_completion' : 'mesh_segmentation',
+    originalTaskId: requestBody.original_model_task_id,
+    modelVersion: requestBody.model_version || '',
+    taskId: normalized.taskId,
+    status: 'queued',
+    raw: normalized.raw,
   }
 }
 

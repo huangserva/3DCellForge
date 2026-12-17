@@ -90,10 +90,14 @@ export const GENERATION_PROVIDER_OPTIONS = [
   { id: 'tripo', label: 'Tripo', description: 'Tripo H3.5 / P2 cloud generation.' },
   { id: 'fal', label: 'Fal', description: 'Fal.ai serverless queue with 2026 flagship 3D models.' },
   { id: 'meshy', label: 'Meshy', description: 'Meshy cloud image-to-3D generation.' },
+  { id: 'local-trellis2', label: '4090 · TRELLIS.2 ($0)', description: 'Local 4090 free O-Voxel PBR GLB generation via gpu-bridge.' },
+  { id: 'local-sharp', label: '4090 · SHARP (3DGS)', description: 'Local 4090 sub-second Apple SHARP true 3DGS (.spz/.ply/.splat) via gpu-bridge.' },
   { id: 'hunyuan', label: 'Hunyuan', description: 'Local Hunyuan3D / GPU bridge server.' },
 ]
 export const GENERATION_PROVIDER_IDS = new Set(GENERATION_PROVIDER_OPTIONS.map((provider) => provider.id))
 export const GENERATION_MODE_OPTIONS = [
+  { id: 'local-trellis2', label: '4090 · TRELLIS.2 ($0)', zhLabel: '本地 4090 · TRELLIS.2 ($0)', description: 'Local 4090 free TRELLIS.2 O-Voxel full PBR GLB generation.' },
+  { id: 'local-sharp', label: '4090 · SHARP (3DGS)', zhLabel: '本地 4090 · SHARP (3DGS)', description: 'Local 4090 sub-second Apple SHARP 3D Gaussian Splatting generation.' },
   { id: 'rodin', label: 'Hyper3D', description: 'Hyper3D Rodin Gen-2.5 GLB generation.' },
   { id: 'tripo', label: 'Tripo', description: 'Tripo H3.5 / P2 cloud GLB generation.' },
   { id: 'fal', label: 'Fal', description: 'Fal.ai queue with TRELLIS.2, Hunyuan3D v3.1, Rodin v2.5, Tripo H3.5/P2, SAM 3D.' },
@@ -101,6 +105,6 @@ export const GENERATION_MODE_OPTIONS = [
   { id: 'hunyuan', label: 'Hunyuan', description: 'Local Hunyuan3D / GPU bridge GLB generation.' },
   { id: 'cinematic', label: 'JS Depth', description: 'Browser-side image relief with layered PNG fallback.' },
   { id: 'auto', label: 'Auto', description: 'Hyper3D, Tripo, Fal, Hunyuan, then JS Depth fallback.' },
-  { id: 'local', label: 'Local GLB', description: 'Import an existing GLB or GLTF file.' },
+  { id: 'local', label: 'Local GLB / 3DGS', zhLabel: '本地 GLB / 3DGS', description: 'Import an existing GLB, GLTF, or 3DGS (.splat/.spz/.ply) file.' },
 ]
 export const GENERATION_MODE_IDS = new Set(GENERATION_MODE_OPTIONS.map((mode) => mode.id))

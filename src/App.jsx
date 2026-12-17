@@ -33,6 +33,7 @@ import { t } from './i18n/messages.js'
 import { downloadBlob, downloadJson, downloadText, getCanvasImageDataUrl } from './lib/downloads.js'
 import { createImageThumbnailDataUrl, prepareImageForUpload } from './lib/imagePipeline.js'
 import { listStoredModels, saveStoredModels } from './lib/modelStore.js'
+import { DEFAULT_ORIENTATION, normalizeOrientation } from './lib/orientationQa.js'
 import { deleteProject, listProjects, loadProject, saveProject } from './lib/projectStore.js'
 import { loadStoredValue, storeValue } from './lib/storage.js'
 import {
@@ -40,20 +41,29 @@ import {
   create3dGeneration,
   get3dApiHealth,
   get3dServerLogs,
+  getBlenderBridgeHealth,
+  getLocalGpuHealth,
   getProviderLabel,
   getProviderPlan,
   list3dTasks,
   uploadLocal3dModel,
   waitFor3dModel,
 } from './services/modelApi.js'
+import { buildCompletedGenerationRecord, isImmediateGenerationReady, isSplatFileName } from './lib/splatUtils.js'
 import { BottomDeck } from './components/BottomDeck.jsx'
 import { CenterStage } from './components/CenterStage.jsx'
 import { DetailPanel } from './components/DetailPanel.jsx'
 import { LeftSidebar } from './components/LeftSidebar.jsx'
+import { PreprocessWorkshopModal } from './components/PreprocessWorkshopModal.jsx'
 import { StatusToast } from './components/StatusToast.jsx'
 import { StudioHeader } from './components/StudioHeader.jsx'
+import { VideoExportModal } from './components/VideoExportModal.jsx'
 import { WorkspaceDrawer } from './components/WorkspaceDrawer.jsx'
+import { ArenaCompareStage } from './viewer/ArenaCompareStage.jsx'
+import { getEnvironmentPreset } from './viewer/viewerPresets.js'
 import './App.css'
+
+const ORIENTATIONS_STORAGE_KEY = 'studio-3d-orientations'
 
 function mergeCustomModelRecords(primary = [], secondary = []) {
   const order = []
@@ -127,6 +137,15 @@ function App() {
   const [activePanel, setActivePanel] = useState(null)
   const [inspectorOpen, setInspectorOpen] = useState(false)
   const [demoMode, setDemoMode] = useState(false)
+  const [arenaMode, setArenaMode] = useState(false)
+  const [arenaLeftId, setArenaLeftId] = useState('tripo-plant-test')
+  const [arenaRightId, setArenaRightId] = useState('tripo-epithelial-test')
+  const [videoExportOpen, setVideoExportOpen] = useState(false)
+  const [preprocessOpen, setPreprocessOpen] = useState(false)
+  const [rendererStatus, setRendererStatus] = useState(null)
+  const [orientations, setOrientations] = useState(() => loadStoredValue(ORIENTATIONS_STORAGE_KEY, {}))
+  const [stageApi, setStageApi] = useState(null)
+  const [arenaApi, setArenaApi] = useState(null)
   const [toast, setToast] = useState('3D Model Studio ready')
   const [favoriteKey, setFavoriteKey] = useState(() => initialUiStateRef.current.favoriteKey)
   const [selectedMicroscope, setSelectedMicroscope] = useState(() => initialUiStateRef.current.selectedMicroscope)
@@ -143,11 +162,38 @@ function App() {
   const customCellsRef = useRef(customCells)
   const resumedTaskIdsRef = useRef(new Set())
   const [apiHealth, setApiHealth] = useState(null)
+  const [localGpuHealth, setLocalGpuHealth] = useState(null)
+  const [blenderHealth, setBlenderHealth] = useState(null)
   const [serverLogs, setServerLogs] = useState({ entries: [], file: '', size: 0 })
   const [projects, setProjects] = useState([])
   const [modelLibraryHydrated, setModelLibraryHydrated] = useState(false)
   const allCells = useMemo(() => getAllCells(customCells), [customCells])
   const latestUploadCell = useMemo(() => customCells.find((cell) => cell.custom && !cell.reference), [customCells])
+  const refreshBlenderHealth = useCallback(async () => {
+    try {
+      const health = await getBlenderBridgeHealth()
+      setBlenderHealth(health)
+    } catch {
+      setBlenderHealth({
+        online: false,
+        bridgeHost: '127.0.0.1:8795',
+        error: 'Blender bridge offline',
+      })
+    }
+  }, [])
+  const refreshLocalGpuHealth = useCallback(async () => {
+    try {
+      const health = await getLocalGpuHealth()
+      setLocalGpuHealth(health)
+    } catch {
+      setLocalGpuHealth({
+        online: false,
+        configured: true,
+        startupHint: 'cd gpu-bridge && ./start_bridge.sh',
+        checkedAt: new Date().toISOString(),
+      })
+    }
+  }, [])
   const refreshApiHealth = useCallback(async () => {
     try {
       const health = await get3dApiHealth()
@@ -159,7 +205,8 @@ function App() {
         error: error instanceof Error ? error.message : 'API health check failed.',
       })
     }
-  }, [])
+    refreshLocalGpuHealth()
+  }, [refreshLocalGpuHealth])
   const refreshServerLogs = useCallback(async () => {
     try {
       const logs = await get3dServerLogs(100)
@@ -192,9 +239,34 @@ function App() {
   }, [settings])
 
   useEffect(() => {
+    storeValue(ORIENTATIONS_STORAGE_KEY, orientations)
+  }, [orientations])
+
+  useEffect(() => {
     customCellsRef.current = customCells
     persistCustomCells(customCells)
   }, [customCells])
+
+  useEffect(() => {
+    let cancelled = false
+    getLocalGpuHealth()
+      .then((health) => {
+        if (!cancelled) setLocalGpuHealth(health)
+      })
+      .catch(() => {
+        if (!cancelled) {
+          setLocalGpuHealth({
+            online: false,
+            configured: true,
+            startupHint: 'cd gpu-bridge && ./start_bridge.sh',
+            checkedAt: new Date().toISOString(),
+          })
+        }
+      })
+    return () => {
+      cancelled = true
+    }
+  }, [])
 
   useEffect(() => {
     let cancelled = false
@@ -353,12 +425,39 @@ function App() {
     setDemoMode((current) => {
       const next = !current
       if (next) {
+        setArenaMode(false)
         setActivePanel(null)
         setInspectorOpen(false)
       }
       setToast(next ? 'Demo mode enabled' : 'Workbench mode restored')
       return next
     })
+  }
+
+  function toggleArenaMode() {
+    setArenaMode((current) => {
+      const next = !current
+      if (next) {
+        setDemoMode(false)
+        setActivePanel(null)
+        setInspectorOpen(false)
+        const glbCells = allCells.filter((item) => !item.reference && item.generation?.modelUrl)
+        if (glbCells.length >= 2) {
+          setArenaLeftId((prev) => (allCells.some((c) => c.id === prev) ? prev : glbCells[0].id))
+          setArenaRightId((prev) => (allCells.some((c) => c.id === prev) ? prev : glbCells[1].id))
+        }
+      }
+      setToast(next ? '3D Arena comparison opened' : 'Workbench restored')
+      return next
+    })
+  }
+
+  function handleUpdateOrientation(nextOrientation) {
+    const normalized = normalizeOrientation(nextOrientation)
+    setOrientations((current) => ({ ...current, [selectedCell]: normalized }))
+    if (customCells.some((cell) => cell.id === selectedCell)) {
+      updateCustomCell(selectedCell, { orientation: normalized })
+    }
   }
 
   async function handleExport() {
@@ -519,70 +618,79 @@ function App() {
           cellName: customCell.name,
         })
 
-        updateCustomCell(customCell.id, (cell) => ({
-          generation: {
-            ...cell.generation,
-            provider,
-            requestedProvider,
-            status: 'processing',
-            progress: 0,
-            taskId: task.taskId,
-            message: `${label} is generating the GLB model.`,
-          },
-        }))
-        updateGenerationHistory(historyId, {
-          status: 'processing',
-          progress: 0,
-          taskId: task.taskId,
-          message: `${label} is generating the GLB model.`,
-        })
-        setToast(`${label} task started: ${String(task.taskId).slice(0, 8)}`)
-
-        const finalStatus = await waitFor3dModel(task.taskId, provider, (status) => {
+        let finalStatus = task
+        if (!isImmediateGenerationReady(task)) {
+          const isSplatProvider = provider === 'local-sharp' || task.assetFormat === '3dgs'
+          const pendingCopy = isSplatProvider ? `${label} is generating the 3DGS splat.` : `${label} is generating the GLB model.`
           updateCustomCell(customCell.id, (cell) => ({
             generation: {
               ...cell.generation,
               provider,
               requestedProvider,
-              status: status.status || 'processing',
-              progress: status.progress ?? cell.generation?.progress ?? null,
+              assetFormat: task.assetFormat || (isSplatProvider ? '3dgs' : 'glb'),
+              status: 'processing',
+              progress: 0,
               taskId: task.taskId,
-              message: status.progress ? `${label} progress ${status.progress}%` : `${label} status: ${status.status || 'processing'}`,
+              message: pendingCopy,
             },
           }))
           updateGenerationHistory(historyId, {
-            status: status.status || 'processing',
-            progress: status.progress ?? null,
+            status: 'processing',
+            progress: 0,
             taskId: task.taskId,
-            message: status.progress ? `${label} progress ${status.progress}%` : `${label} status: ${status.status || 'processing'}`,
+            message: pendingCopy,
           })
-        })
+          setToast(`${label} task started: ${String(task.taskId).slice(0, 8)}`)
 
+          finalStatus = await waitFor3dModel(task.taskId, provider, (status) => {
+            updateCustomCell(customCell.id, (cell) => ({
+              generation: {
+                ...cell.generation,
+                provider,
+                requestedProvider,
+                status: status.status || 'processing',
+                progress: status.progress ?? cell.generation?.progress ?? null,
+                taskId: task.taskId,
+                message: status.progress ? `${label} progress ${status.progress}%` : `${label} status: ${status.status || 'processing'}`,
+              },
+            }))
+            updateGenerationHistory(historyId, {
+              status: status.status || 'processing',
+              progress: status.progress ?? null,
+              taskId: task.taskId,
+              message: status.progress ? `${label} progress ${status.progress}%` : `${label} status: ${status.status || 'processing'}`,
+            })
+          })
+        }
+
+        const completedGeneration = buildCompletedGenerationRecord(customCell.generation, {
+          provider,
+          requestedProvider,
+          task,
+          finalStatus,
+          label,
+        })
         updateCustomCell(customCell.id, (cell) => ({
-          generation: {
-            ...cell.generation,
+          generation: buildCompletedGenerationRecord(cell.generation, {
             provider,
             requestedProvider,
-            status: 'success',
-            progress: 100,
-            taskId: task.taskId,
-            modelUrl: finalStatus.modelUrl,
-            rawModelUrl: finalStatus.rawModelUrl,
-            fileBytes: finalStatus.fileBytes || 0,
-            message: `${label} GLB loaded.`,
-          },
+            task,
+            finalStatus,
+            label,
+          }),
         }))
         updateGenerationHistory(historyId, {
           status: 'success',
           progress: 100,
-          taskId: task.taskId,
-          modelUrl: finalStatus.modelUrl,
-          rawModelUrl: finalStatus.rawModelUrl,
+          taskId: completedGeneration.taskId,
+          assetFormat: completedGeneration.assetFormat,
+          modelUrl: completedGeneration.modelUrl,
+          rawModelUrl: completedGeneration.rawModelUrl,
           finishedAt: new Date().toISOString(),
           durationMs: Date.now() - startedAt,
-          message: `${label} GLB loaded.`,
+          message: completedGeneration.message,
         })
-        setToast(`${customCell.name} ${label} 3D model ready`)
+        setToast(`${customCell.name} ${label} ${completedGeneration.assetFormat === '3dgs' ? '3DGS splat' : '3D model'} ready`)
         return
       } catch (error) {
         const message = error instanceof Error ? error.message : `${label} generation failed.`
@@ -708,13 +816,14 @@ function App() {
     const startedAt = Date.now()
 
     try {
+      const isSplat = isSplatFileName(file.name)
       customCell = createCustomCell(file.name, '', {
         provider: 'local',
         requestedProvider: 'local',
-        type: 'Local 3D Model',
+        type: isSplat ? 'Local 3DGS Splat' : 'Local 3D Model',
         status: 'uploading',
         progress: 0,
-        message: 'Saving model to local cache.',
+        message: isSplat ? 'Saving 3DGS splat to local cache.' : 'Saving model to local cache.',
       })
       historyId = addGenerationHistory({
         cellId: customCell.id,
@@ -723,7 +832,7 @@ function App() {
         requestedProvider: 'local',
         status: 'uploading',
         sourceImageUrl: '',
-        message: 'Importing local GLB/GLTF.',
+        message: isSplat ? 'Importing local 3DGS (.splat/.spz/.ply).' : 'Importing local GLB/GLTF.',
       })
       const nextCustomCells = [customCell, ...customCells].slice(0, MAX_CUSTOM_MODELS)
       persistCustomCells(nextCustomCells)
@@ -736,18 +845,20 @@ function App() {
       setActivePanel('Library')
 
       const localModel = await uploadLocal3dModel(file)
+      const resolvedFormat = localModel.assetFormat || (isSplat ? '3dgs' : 'glb')
       updateCustomCell(customCell.id, (cell) => ({
         generation: {
           ...cell.generation,
           provider: 'local',
           requestedProvider: 'local',
+          assetFormat: resolvedFormat,
           status: 'success',
           progress: 100,
           taskId: localModel.taskId,
           modelUrl: localModel.modelUrl,
           rawModelUrl: '',
           fileBytes: localModel.fileBytes || 0,
-          message: 'Local GLB loaded from disk cache.',
+          message: resolvedFormat === '3dgs' ? 'Local 3DGS splat loaded via Spark.js.' : 'Local GLB loaded from disk cache.',
         },
       }))
       updateGenerationHistory(historyId, {
@@ -757,9 +868,9 @@ function App() {
         modelUrl: localModel.modelUrl,
         finishedAt: new Date().toISOString(),
         durationMs: Date.now() - startedAt,
-        message: 'Local GLB loaded from disk cache.',
+        message: resolvedFormat === '3dgs' ? 'Local 3DGS splat loaded via Spark.js.' : 'Local GLB loaded from disk cache.',
       })
-      setToast(`${customCell.name} local 3D model ready`)
+      setToast(`${customCell.name} ${resolvedFormat === '3dgs' ? '3DGS splat' : 'local 3D model'} ready`)
     } catch (error) {
       console.error(error)
       if (customCell) {
@@ -968,6 +1079,12 @@ function App() {
     setCompareCell(getCellProfile('plant', []).compareTarget)
     setActivePanel(null)
     setInspectorOpen(false)
+    setOrientations({})
+    try {
+      window.localStorage.removeItem(ORIENTATIONS_STORAGE_KEY)
+    } catch {
+      // Ignore storage failures
+    }
     setToast('Workspace reset')
   }
 
@@ -1135,6 +1252,26 @@ function App() {
     setToast('Provider compare finished')
   }
 
+  function handleSegmentedModelReady(cellId, segmented) {
+    if (!cellId || !segmented?.modelUrl) return
+    updateCustomCell(cellId, (cell) => ({
+      generation: {
+        ...cell.generation,
+        modelUrl: segmented.modelUrl,
+        segmentedTaskId: segmented.taskId || cell.generation?.segmentedTaskId,
+        fileBytes: segmented.fileBytes || cell.generation?.fileBytes,
+        status: 'success',
+        message: 'Tripo v2.0 semantic segmentation ready.',
+      },
+    }))
+  }
+
+  function handleToggleRendererBackend() {
+    const next = settings.rendererBackend === 'webgpu' ? 'webgl2' : 'webgpu'
+    setSettings((current) => ({ ...current, rendererBackend: next }))
+    setToast(next === 'webgpu' ? 'Requested WebGPU backend (auto-fallback to WebGL2 if unavailable)' : 'Switched to WebGL2 backend')
+  }
+
   function handleOpenCompare(cellId) {
     setCompareCell(cellId)
     setActivePanel('Compare')
@@ -1144,7 +1281,19 @@ function App() {
   return (
     <main className={settings.compactUi ? 'studio-shell compact-ui' : 'studio-shell'}>
       <motion.div className={demoMode ? 'studio-window workbench-v2 demo-mode' : 'studio-window workbench-v2'} initial={{ opacity: 0, y: 18 }} animate={{ opacity: 1, y: 0 }} transition={{ duration: 0.38 }}>
-        <StudioHeader activePanel={activePanel} setActivePanel={setActivePanel} demoMode={demoMode} language={settings.language} onToggleDemoMode={toggleDemoMode} onNotify={setToast} />
+        <StudioHeader
+          activePanel={activePanel}
+          setActivePanel={setActivePanel}
+          arenaMode={arenaMode}
+          demoMode={demoMode}
+          language={settings.language}
+          rendererBackend={settings.rendererBackend}
+          rendererStatus={rendererStatus}
+          onToggleRendererBackend={handleToggleRendererBackend}
+          onToggleArenaMode={toggleArenaMode}
+          onToggleDemoMode={toggleDemoMode}
+          onNotify={setToast}
+        />
         <WorkspaceDrawer
           activePanel={activePanel}
           selectedCell={selectedCell}
@@ -1207,6 +1356,24 @@ function App() {
             {t(settings.language, 'exitDemo')}
           </button>
         )}
+        {arenaMode ? (
+          <div className="arena-shell">
+            <ArenaCompareStage
+              allCells={allCells}
+              leftId={arenaLeftId}
+              rightId={arenaRightId}
+              onChangeLeft={setArenaLeftId}
+              onChangeRight={setArenaRightId}
+              environmentPreset={settings.environmentPreset}
+              renderQuality={settings.quality}
+              rendererBackend={settings.rendererBackend}
+              language={settings.language}
+              onClose={() => setArenaMode(false)}
+              onOpenExportVideo={() => setVideoExportOpen(true)}
+              onArenaApiReady={setArenaApi}
+            />
+          </div>
+        ) : (
         <div className="studio-workbench-v2">
           <div className="stage-zone">
             <CenterStage
@@ -1219,11 +1386,20 @@ function App() {
               environmentPreset={settings.environmentPreset}
               postFxEnabled={settings.postFxEnabled}
               rendererBackend={settings.rendererBackend}
+              rendererStatus={rendererStatus}
+              onRendererStatus={setRendererStatus}
+              blenderHealth={blenderHealth}
+              onRefreshBlenderHealth={refreshBlenderHealth}
               language={settings.language}
               screenshotScale={settings.screenshotScale}
               customCells={customCells}
               generationHistory={generationHistory}
               demoMode={demoMode}
+              orientation={orientations[selectedCell] || getCell(selectedCell, customCells)?.orientation || DEFAULT_ORIENTATION}
+              onUpdateOrientation={handleUpdateOrientation}
+              onOpenVideoExport={() => setVideoExportOpen(true)}
+              onStageApiReady={setStageApi}
+              onSegmentedModelReady={handleSegmentedModelReady}
               onNotify={setToast}
               onExport={handleExport}
               exportAvailable={Boolean(sceneExporter)}
@@ -1284,9 +1460,12 @@ function App() {
               uploadedImage={uploadedImage}
               latestUploadCell={latestUploadCell}
               generationMode={settings.generationMode}
+              localGpuHealth={localGpuHealth}
+              onRefreshLocalGpu={refreshLocalGpuHealth}
               language={settings.language}
               onGenerationModeChange={(generationMode) => setSettings((current) => ({ ...current, generationMode }))}
               onUploadImage={handleUploadImage}
+              onOpenPreprocess={() => setPreprocessOpen(true)}
               compareCell={compareCell}
               customCells={customCells}
               onCompare={handleOpenCompare}
@@ -1295,6 +1474,26 @@ function App() {
             />
           </div>
         </div>
+        )}
+        <PreprocessWorkshopModal
+          key={preprocessOpen ? 'preprocess-open' : 'preprocess-closed'}
+          open={preprocessOpen}
+          language={settings.language}
+          onSendCutoutTo3d={handleUploadImage}
+          onClose={() => setPreprocessOpen(false)}
+          onNotify={setToast}
+        />
+        <VideoExportModal
+          key={`${arenaMode ? 'arena' : 'stage'}-${videoExportOpen ? 'open' : 'closed'}`}
+          open={videoExportOpen}
+          assetName={arenaMode ? `${getCell(arenaLeftId, customCells).name} vs ${getCell(arenaRightId, customCells).name}` : getCell(selectedCell, customCells).name}
+          defaultPreset={arenaMode ? 'arenaCompare' : 'turntable360'}
+          background={getEnvironmentPreset(settings.environmentPreset).background}
+          stageApi={arenaMode ? arenaApi : stageApi}
+          language={settings.language}
+          onClose={() => setVideoExportOpen(false)}
+          onNotify={setToast}
+        />
       </motion.div>
     </main>
   )

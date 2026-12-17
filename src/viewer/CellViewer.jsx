@@ -7,12 +7,14 @@ import { getModelCellId } from '../domain/cellCatalog.js'
 import { exportObjectAsGlb } from '../lib/downloads.js'
 import { buildLayeredPngVisual, createImageReliefGeometry } from '../lib/imagePipeline.js'
 import { pickSpherePoint, seeded } from '../lib/math.js'
+import { isSplatUrl } from '../lib/splatUtils.js'
 import { canUseWebGL } from '../lib/webgl.js'
 import { apiUrl } from '../services/modelApi.js'
 import plantCellRender from '../assets/cell-plant-render.png'
 import { AssetStage } from './AssetStage.jsx'
 import { PostFx } from './PostFx.jsx'
 import { RendererHost } from './RendererHost.jsx'
+import { requiresWebGl2ForShaderMode } from './shaderModes.js'
 import { StudioEnvironments } from './StudioEnvironments.jsx'
 import { evaluatePresentationMotion, getEnvironmentPreset } from './viewerPresets.js'
 
@@ -1158,26 +1160,60 @@ export function CellScene({
   modelCellId,
   referenceImageUrl,
   generatedModelUrl,
+  hybridSplatUrl = '',
   selectedOrganelle,
   crossSection,
   autoRotate,
   hideOthers,
   proofMode,
   viewMode = 'layers',
+  shaderMode = 'pbr',
   renderQuality = 'balanced',
   environmentPreset = 'studio',
   postFxEnabled = true,
   rendererBackend = 'webgl2',
   presentationMode = false,
   motionProfile = 'specimen',
+  clippingConfig = null,
+  explodeFactor = 0,
+  spatialSplitEnabled = false,
+  selectedPartId = '',
+  hiddenPartIds = null,
+  isolatedPartId = '',
+  orientation = null,
+  rigConfig = null,
+  language = 'en',
   onSelectOrganelle,
+  onSelectPart,
   onExporterReady = null,
   onSceneMetrics = null,
+  onPartsDetected = null,
+  onEnsureSpatialSplit = null,
+  onStageApiReady = null,
+  onRendererStatus = null,
 }) {
   const isPlant = modelCellId === 'plant'
   const presentationRoot = useRef(null)
   const exportRoot = useRef(null)
+  const [actualRendererBackend, setActualRendererBackend] = useState('webgl2')
   const envConfig = getEnvironmentPreset(environmentPreset)
+  const isSplatAsset = isSplatUrl(generatedModelUrl)
+  const hasAnySplat = isSplatAsset || Boolean(hybridSplatUrl)
+  const requiresGlslWebGl2 = !presentationMode && requiresWebGl2ForShaderMode(shaderMode)
+  const requiresWebGl2 = hasAnySplat || requiresGlslWebGl2
+  const requiresWebGl2Reason = hasAnySplat
+    ? 'Spark.js 3DGS requires WebGL2'
+    : requiresGlslWebGl2
+    ? 'GLSL shader mode requires WebGL2'
+    : ''
+  const effectivePostFx = postFxEnabled && !hasAnySplat && actualRendererBackend !== 'webgpu'
+
+  function handleRendererStatus(status) {
+    if (status?.actualBackend) {
+      setActualRendererBackend(status.actualBackend)
+    }
+    onRendererStatus?.(status)
+  }
 
   if (!canUseWebGL()) return null
 
@@ -1192,9 +1228,12 @@ export function CellScene({
       camera={{ position: DEFAULT_CELL_CAMERA_POSITION, fov: 35 }}
       renderQuality={renderQuality}
       rendererBackend={rendererBackend}
-      postFxEnabled={postFxEnabled}
+      requiresWebGl2={requiresWebGl2}
+      requiresWebGl2Reason={requiresWebGl2Reason}
+      postFxEnabled={effectivePostFx}
       presentationMode={presentationMode}
       backgroundColor={envConfig.background}
+      onRendererStatus={handleRendererStatus}
       fallback={<CellFallback selectedCell={selectedCell} modelCellId={modelCellId} referenceImageUrl={referenceImageUrl} selectedOrganelle={selectedOrganelle} onSelectOrganelle={onSelectOrganelle} />}
     >
       <StudioEnvironments preset={environmentPreset} resolution={renderQuality === 'high' ? 256 : 128} />
@@ -1205,21 +1244,39 @@ export function CellScene({
         <AssetStage
           exportRootRef={exportRoot}
           exportName={`${selectedCell}-model-export-root`}
-          generatedModelUrl={generatedModelUrl}
-          resolvedModelUrl={generatedModelUrl ? apiUrl(generatedModelUrl) : ''}
+          generatedModelUrl={isSplatAsset ? '' : generatedModelUrl}
+          resolvedModelUrl={generatedModelUrl && !isSplatAsset ? apiUrl(generatedModelUrl) : ''}
+          splatUrl={isSplatAsset ? generatedModelUrl : ''}
+          resolvedSplatUrl={isSplatAsset ? apiUrl(generatedModelUrl) : ''}
+          hybridSplatUrl={hybridSplatUrl}
+          resolvedHybridSplatUrl={hybridSplatUrl ? apiUrl(hybridSplatUrl) : ''}
           proofMode={proofMode}
           viewMode={viewMode}
+          shaderMode={shaderMode}
+          clippingConfig={clippingConfig}
+          explodeFactor={explodeFactor}
+          spatialSplitEnabled={spatialSplitEnabled}
+          selectedPartId={selectedPartId}
+          hiddenPartIds={hiddenPartIds}
+          isolatedPartId={isolatedPartId}
+          orientation={orientation}
+          rigConfig={rigConfig}
           environmentPreset={environmentPreset}
+          language={language}
           onSelect={onSelectOrganelle}
+          onSelectPart={onSelectPart}
           onSceneMetrics={onSceneMetrics}
+          onPartsDetected={onPartsDetected}
+          onEnsureSpatialSplit={onEnsureSpatialSplit}
+          onStageApiReady={onStageApiReady}
           starterFallback={starterFallback}
         />
       </group>
       <SceneExportBridge exportRoot={exportRoot} onExporterReady={onExporterReady} />
       <PostFx
-        enabled={postFxEnabled}
+        enabled={effectivePostFx}
         renderQuality={renderQuality}
-        rendererBackend={rendererBackend}
+        rendererBackend={actualRendererBackend}
         resetKey={`${selectedCell}-${generatedModelUrl}`}
       />
       <OrbitControls

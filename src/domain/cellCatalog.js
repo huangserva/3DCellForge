@@ -1,4 +1,5 @@
 import { CUSTOM_CELL_STORAGE_KEY } from '../config/appConfig.js'
+import { isSplatUrl, isSupported3dFileName } from '../lib/splatUtils.js'
 import { loadStoredValue } from '../lib/storage.js'
 import {
   CELL_DETAIL_OVERRIDES,
@@ -53,16 +54,21 @@ export function getCellProfile(cellId, customCells = getStoredCustomCells()) {
     }
 
     const hasGeneratedModel = Boolean(customCell.generation?.modelUrl)
+    const is3dgs = customCell.generation?.assetFormat === '3dgs' || isSplatUrl(customCell.generation?.modelUrl)
     const isCinematic = customCell.generation?.provider === 'cinematic'
     return {
       ...baseProfile,
       summary: isCinematic
         ? 'Browser-generated JS depth relief from the uploaded image. This is a visual fallback, not a real GLB mesh.'
+        : is3dgs
+        ? '3D Gaussian Splatting (.splat/.spz/.ply) asset rendered in real time via Spark.js.'
         : hasGeneratedModel
         ? 'AI-generated GLB from the uploaded image, loaded as an interactive WebGL model.'
         : 'Uploaded source asset queued for image-to-3D generation. A procedural preview is used only while the GLB is unavailable.',
       comparison: isCinematic
         ? 'This custom sample uses a browser-generated displacement mesh plus transparent depth slabs, not a GLB or full AI-generated mesh.'
+        : is3dgs
+        ? 'This specimen uses real-time 3D Gaussian Splatting via Spark.js and can be compared side-by-side against GLB meshes in 3D Arena.'
         : hasGeneratedModel
         ? 'This custom sample is loaded as a real generated GLB in the WebGL viewer.'
         : 'This custom sample will use a generic procedural preview while generation is running.',
@@ -132,7 +138,7 @@ export function inferCellTemplate(fileName) {
 }
 
 export function isLocalModelFile(file) {
-  return /\.(?:glb|gltf)$/i.test(file.name)
+  return isSupported3dFileName(file?.name || '')
 }
 
 export function createCustomCell(fileName, imageUrl, options = {}) {

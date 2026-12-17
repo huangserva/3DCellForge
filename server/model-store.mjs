@@ -113,13 +113,24 @@ export function localModelUrl(taskId, ext = 'glb') {
   return `/api/3d/local-model/${encodeURIComponent(sanitizeModelId(taskId))}.${ext}`
 }
 
+const SPLAT_EXTS = new Set(['splat', 'spz', 'ply', 'ksplat'])
+
+function getModelContentType(ext) {
+  if (ext === 'gltf') return 'model/gltf+json'
+  if (ext === 'glb') return 'model/gltf-binary'
+  if (ext === 'spz') return 'application/x-spz'
+  if (ext === 'ply') return 'application/octet-stream'
+  if (ext === 'splat' || ext === 'ksplat') return 'application/octet-stream'
+  return 'application/octet-stream'
+}
+
 export async function serveLocalModel(url, response) {
   const rawFileName = decodeURIComponent(url.pathname.replace('/api/3d/local-model/', ''))
   const ext = getModelExtension(rawFileName)
-  const modelId = rawFileName.replace(/\.(?:glb|gltf)$/i, '')
+  const modelId = rawFileName.replace(/\.(?:glb|gltf|splat|spz|ply|ksplat)$/i, '')
   const buffer = await readFile(localModelPath(modelId, ext))
   response.writeHead(200, {
-    'Content-Type': ext === 'gltf' ? 'model/gltf+json' : 'model/gltf-binary',
+    'Content-Type': getModelContentType(ext),
     'Content-Length': String(buffer.length),
     'Cache-Control': 'private, max-age=3600',
   })
@@ -132,7 +143,7 @@ export async function importLocalModel(request, url) {
   const buffer = await readRawBody(request, MODEL_UPLOAD_LIMIT)
   validateModelBuffer(buffer, ext)
 
-  const baseName = fileName.replace(/\.(?:glb|gltf)$/i, '') || 'local-model'
+  const baseName = fileName.replace(/\.(?:glb|gltf|splat|spz|ply|ksplat)$/i, '') || 'local-model'
   const modelId = `local-${Date.now()}-${baseName}`
   const saved = await saveLocalModel(modelId, buffer, ext)
 
@@ -141,6 +152,7 @@ export async function importLocalModel(request, url) {
     taskId: sanitizeModelId(modelId),
     status: 'success',
     progress: 100,
+    assetFormat: SPLAT_EXTS.has(ext) ? '3dgs' : 'glb',
     modelUrl: saved.modelUrl,
     rawModelUrl: '',
     fileName,
@@ -198,7 +210,8 @@ export function getModelExtension(value) {
   const ext = path.extname(pathname).replace('.', '').toLowerCase()
   if (ext === 'gltf') return 'gltf'
   if (ext === 'glb') return 'glb'
-  throw Object.assign(new Error('Only GLB or self-contained GLTF models are supported.'), { status: 400 })
+  if (SPLAT_EXTS.has(ext)) return ext
+  throw Object.assign(new Error('Only GLB, GLTF, or 3DGS (.splat, .spz, .ply, .ksplat) models are supported.'), { status: 400 })
 }
 
 export function validateModelBuffer(buffer, ext = 'glb') {
@@ -213,6 +226,35 @@ export function validateModelBuffer(buffer, ext = 'glb') {
     return
   }
 
+  if (ext === 'splat') {
+    if (buffer.length % 32 !== 0) {
+      throw Object.assign(new Error('SPLAT files must contain 32-byte Gaussian records.'), { status: 400 })
+    }
+    return
+  }
+
+  if (ext === 'spz') {
+    if (buffer[0] !== 0x1f || buffer[1] !== 0x8b) {
+      throw Object.assign(new Error('SPZ files must start with a gzip binary header.'), { status: 400 })
+    }
+    return
+  }
+
+  if (ext === 'ply') {
+    const head = buffer.subarray(0, 16).toString('ascii')
+    if (!head.startsWith('ply\n') && !head.startsWith('ply\r\n')) {
+      throw Object.assign(new Error('PLY files must start with a valid PLY header.'), { status: 400 })
+    }
+    return
+  }
+
+  if (ext === 'ksplat') {
+    if (buffer.length < 64) {
+      throw Object.assign(new Error('KSPLAT file is too small or invalid.'), { status: 400 })
+    }
+    return
+  }
+
   try {
     JSON.parse(buffer.toString('utf8'))
   } catch {
@@ -221,7 +263,7 @@ export function validateModelBuffer(buffer, ext = 'glb') {
 }
 
 export function sanitizeModelId(value) {
-  return sanitizeFileName(String(value)).replace(/\.(?:glb|gltf)$/i, '').replace(/\s+/g, '-').slice(0, 96) || `model-${Date.now()}`
+  return sanitizeFileName(String(value)).replace(/\.(?:glb|gltf|splat|spz|ply|ksplat)$/i, '').replace(/\s+/g, '-').slice(0, 96) || `model-${Date.now()}`
 }
 
 export function shouldUseProxy(rawUrl) {

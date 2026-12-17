@@ -1,3 +1,6 @@
+import * as SkeletonUtils from 'three/examples/jsm/utils/SkeletonUtils.js'
+import { prepareCleanExportState } from './autoRigEngine.js'
+
 export function downloadJson(filename, payload) {
   const blob = new Blob([JSON.stringify(payload, null, 2)], { type: 'application/json' })
   downloadBlob(filename, blob)
@@ -23,24 +26,54 @@ export async function exportObjectAsGlb(object) {
 
   const { GLTFExporter } = await import('three/examples/jsm/exporters/GLTFExporter.js')
 
+  let hasSkinned = false
+  object.traverse((node) => {
+    if (node.isSkinnedMesh) hasSkinned = true
+  })
+
+  // Strip SkeletonHelper, debug joint markers, wire overlays & restore PBR materials BEFORE cloning (M1-R2)
+  // so THREE.SkeletonHelper.clone() is never invoked and live scene state is always restored in finally.
+  const { restore } = prepareCleanExportState(object)
+  let exportRoot
+  try {
+    exportRoot = hasSkinned ? SkeletonUtils.clone(object) : object.clone(true)
+  } finally {
+    restore()
+  }
+
+  const clonedMaterials = []
+  const clonedSkeletons = new Set()
+  exportRoot.traverse((node) => {
+    if (node.isSkinnedMesh && node.skeleton) {
+      clonedSkeletons.add(node.skeleton)
+    }
+    if (!node.isMesh && !node.isLine && !node.isLineSegments) return
+
+    node.castShadow = false
+    node.receiveShadow = false
+    if (Array.isArray(node.material)) {
+      node.material = node.material.map((material) => {
+        const cloned = material.clone()
+        clonedMaterials.push(cloned)
+        return cloned
+      })
+    } else if (node.material) {
+      const cloned = node.material.clone()
+      clonedMaterials.push(cloned)
+      node.material = cloned
+    }
+  })
+
   return new Promise((resolve, reject) => {
-    const exportRoot = object.clone(true)
-    exportRoot.traverse((node) => {
-      if (!node.isMesh && !node.isLine && !node.isLineSegments) return
-
-      node.castShadow = false
-      node.receiveShadow = false
-      if (Array.isArray(node.material)) {
-        node.material = node.material.map((material) => material.clone())
-      } else if (node.material) {
-        node.material = node.material.clone()
-      }
-    })
-
+    const cleanup = () => {
+      clonedMaterials.forEach((m) => m?.dispose?.())
+      clonedSkeletons.forEach((s) => s?.dispose?.())
+    }
     const exporter = new GLTFExporter()
     exporter.parse(
       exportRoot,
       (result) => {
+        cleanup()
         if (result instanceof ArrayBuffer) {
           resolve(new Blob([result], { type: 'model/gltf-binary' }))
           return
@@ -48,7 +81,10 @@ export async function exportObjectAsGlb(object) {
 
         resolve(new Blob([JSON.stringify(result)], { type: 'model/gltf+json' }))
       },
-      (error) => reject(error),
+      (error) => {
+        cleanup()
+        reject(error)
+      },
       {
         binary: true,
         onlyVisible: true,
