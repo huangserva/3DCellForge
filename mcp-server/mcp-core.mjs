@@ -14,6 +14,7 @@ export const MCP_SERVER_INFO = {
 
 const LOOPBACK_HOSTS = new Set(['127.0.0.1', 'localhost', '::1', '[::1]'])
 const ALLOWED_PROVIDERS = new Set(['rodin', 'tripo', 'fal', 'hunyuan', 'local-trellis2', 'local-sharp'])
+export const MAX_IMAGE_DATA_URL_BYTES = 28 * 1024 * 1024
 const FORBIDDEN_OVERRIDE_KEYS = new Set([
   'baseUrl',
   'apiBase',
@@ -107,8 +108,14 @@ export const MCP_TOOLS = [
           type: 'string',
           description: 'Input image as data:image/png;base64,... or data:image/jpeg;base64,...',
         },
-        sensitivity: { type: 'number', description: 'Background removal threshold 10-120 (default: 46).' },
-        feather: { type: 'number', description: 'Edge feather smoothness 2-64 (default: 22).' },
+        sensitivity: {
+          type: 'number',
+          description: 'Background removal threshold in [0.12, 0.75] (default: 0.34; percentage values 12-75 are auto-scaled by 1/100).',
+        },
+        feather: {
+          type: 'number',
+          description: 'Edge feather radius in pixels [0, 4] (default: 2).',
+        },
         depthMode: { type: 'string', enum: ['heatmap', 'grayscale'], description: 'Depth map palette (default: heatmap).' },
         maxDim: { type: 'number', description: 'Maximum processing dimension 64-512 (default: 256).' },
       },
@@ -161,8 +168,22 @@ function assertNoOverrideKeys(args = {}) {
   }
 }
 
-async function runNodeLocalPreprocess({ imageDataUrl, sensitivity = 46, feather = 22, depthMode = 'heatmap', maxDim = 256 }) {
+export function normalizePreprocessParams({ sensitivity = 0.34, feather = 2 } = {}) {
+  const rawSens = Number(sensitivity)
+  const scaledSens = Number.isFinite(rawSens) ? (rawSens > 1 ? rawSens / 100 : rawSens) : 0.34
+  const normalizedSensitivity = Math.max(0.12, Math.min(0.75, scaledSens))
+
+  const rawFeather = Number(feather)
+  const normalizedFeather = Number.isFinite(rawFeather) ? Math.max(0, Math.min(4, Math.round(rawFeather))) : 2
+
+  return { sensitivity: normalizedSensitivity, feather: normalizedFeather }
+}
+
+async function runNodeLocalPreprocess({ imageDataUrl, sensitivity = 0.34, feather = 2, depthMode = 'heatmap', maxDim = 256 }) {
   const raw = String(imageDataUrl || '').trim()
+  if (Buffer.byteLength(raw, 'utf8') > MAX_IMAGE_DATA_URL_BYTES) {
+    throw new Error('Input imageDataUrl exceeds 28 MB limit.')
+  }
   const match = raw.match(/^data:image\/(?:png|jpeg|jpg|webp);base64,([A-Za-z0-9+/=]+)$/)
   if (!match) {
     throw new Error('imageDataUrl must be a valid base64 PNG, JPEG, or WebP data URL.')
@@ -187,10 +208,8 @@ async function runNodeLocalPreprocess({ imageDataUrl, sensitivity = 46, feather 
   const rgba = new Uint8ClampedArray(data.buffer, data.byteOffset, data.byteLength)
 
   const startedAt = Date.now()
-  const { alphaMask, foregroundRatio } = computeBackgroundMask(rgba, width, height, {
-    sensitivity: Math.max(10, Math.min(120, Number(sensitivity) || 46)),
-    feather: Math.max(2, Math.min(64, Number(feather) || 22)),
-  })
+  const normalized = normalizePreprocessParams({ sensitivity, feather })
+  const { alphaMask, foregroundRatio } = computeBackgroundMask(rgba, width, height, normalized)
   const depth = computeDepthField(rgba, alphaMask, width, height)
 
   const cutoutRgba = Buffer.alloc(width * height * 4)
@@ -306,6 +325,9 @@ export function createMcpDispatcher(options = {}) {
         throw new Error(`Unsupported provider "${provider}". Allowed: ${Array.from(ALLOWED_PROVIDERS).join(', ')}.`)
       }
       const imageDataUrl = String(args.imageDataUrl || '').trim()
+      if (Buffer.byteLength(imageDataUrl, 'utf8') > MAX_IMAGE_DATA_URL_BYTES) {
+        throw new Error('imageDataUrl exceeds maximum allowed 28 MB size limit.')
+      }
       if (!/^data:image\/(?:png|jpeg|jpg|webp);base64,/i.test(imageDataUrl)) {
         throw new Error('imageDataUrl must be a base64 image data URL.')
       }

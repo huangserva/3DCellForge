@@ -199,18 +199,32 @@ export function GeneratedGlbModel({
     applyLiveMaterialStyling(object, { viewMode, clippingPlane, selectedPartId })
   }, [clippingPlane, object, selectedPartId, shaderMode, viewMode])
 
-  // Apply procedural shader enhancement modes (Clay/Fresnel/Triplanar/Wire+Solid/Scan) with 0 geometry rebuild & strict disposal
+  const activeShaderMatsRef = useRef([])
+  const clippingPlaneRef = useRef(clippingPlane)
+
   useEffect(() => {
-    if (!shaderMode || shaderMode === 'pbr' || viewMode === 'layers' || rigConfig?.enabled) return undefined
+    clippingPlaneRef.current = clippingPlane
+  }, [clippingPlane])
+
+  // Apply procedural shader enhancement modes (Clay/Fresnel/Triplanar/Wire+Solid/Scan) with 0 geometry rebuild & strict disposal (L3: excludes clippingPlane)
+  useEffect(() => {
+    if (!shaderMode || shaderMode === 'pbr' || viewMode === 'layers' || rigConfig?.enabled) {
+      activeShaderMatsRef.current = []
+      return undefined
+    }
     const clayTex = shaderMode === 'clay' ? createProceduralClayMatcapTexture(256) : null
     const overrideMat = createShaderModeMaterial(shaderMode, { clayMatcapTexture: clayTex })
     const wireMat = shaderMode === 'wireOverlay' ? createWireOverlayMaterial() : null
     const wireOverlays = []
+    const trackedMats = []
 
     if (overrideMat) {
-      overrideMat.clippingPlanes = clippingPlane ? [clippingPlane] : []
+      const initialPlanes = clippingPlaneRef.current ? [clippingPlaneRef.current] : []
+      overrideMat.clippingPlanes = initialPlanes
+      trackedMats.push(overrideMat)
       if (wireMat) {
-        wireMat.clippingPlanes = clippingPlane ? [clippingPlane] : []
+        wireMat.clippingPlanes = initialPlanes
+        trackedMats.push(wireMat)
       }
       object.traverse((node) => {
         if (!node.isMesh || node.userData?.__isWireOverlay) return
@@ -224,8 +238,10 @@ export function GeneratedGlbModel({
         }
       })
     }
+    activeShaderMatsRef.current = trackedMats
 
     return () => {
+      activeShaderMatsRef.current = []
       wireOverlays.forEach((ov) => ov.parent?.remove(ov))
       object.traverse((node) => {
         if (node.isMesh && !node.userData?.__isWireOverlay && node.userData.__baseMaterial) {
@@ -236,7 +252,16 @@ export function GeneratedGlbModel({
       wireMat?.dispose?.()
       clayTex?.dispose?.()
     }
-  }, [clippingPlane, object, rigConfig?.enabled, shaderMode, viewMode])
+  }, [object, rigConfig?.enabled, shaderMode, viewMode])
+
+  // Update active shader override clipping planes IN-PLACE when dragging section cut slider (L3: 0 texture/shader rebuild)
+  useEffect(() => {
+    if (!activeShaderMatsRef.current.length) return
+    const planes = clippingPlane ? [clippingPlane] : []
+    activeShaderMatsRef.current.forEach((mat) => {
+      mat.clippingPlanes = planes
+    })
+  }, [clippingPlane])
 
   useFrame((state) => {
     if (shaderMode === 'scan' && !rigConfig?.enabled) {

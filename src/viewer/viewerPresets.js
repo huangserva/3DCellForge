@@ -10,6 +10,7 @@ export function isWebGpuSupported() {
 export function resolveRendererPlan({
   requestedBackend = 'webgl2',
   requiresWebGl2 = false,
+  requiresWebGl2Reason = '',
   webGpuAvailable = isWebGpuSupported(),
 } = {}) {
   const normalized = requestedBackend === 'webgpu' ? 'webgpu' : 'webgl2'
@@ -18,7 +19,7 @@ export function resolveRendererPlan({
       requestedBackend: 'webgpu',
       effectiveBackend: 'webgl2',
       fallback: true,
-      reason: 'Spark.js 3DGS requires WebGL2',
+      reason: requiresWebGl2Reason || 'Spark.js 3DGS requires WebGL2',
     }
   }
   if (normalized === 'webgpu' && !webGpuAvailable) {

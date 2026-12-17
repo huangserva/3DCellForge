@@ -1261,11 +1261,9 @@ function App() {
   }
 
   function handleToggleRendererBackend() {
-    setSettings((current) => {
-      const next = current.rendererBackend === 'webgpu' ? 'webgl2' : 'webgpu'
-      setToast(next === 'webgpu' ? 'Requested WebGPU backend (auto-fallback to WebGL2 if unavailable)' : 'Switched to WebGL2 backend')
-      return { ...current, rendererBackend: next }
-    })
+    const next = settings.rendererBackend === 'webgpu' ? 'webgl2' : 'webgpu'
+    setSettings((current) => ({ ...current, rendererBackend: next }))
+    setToast(next === 'webgpu' ? 'Requested WebGPU backend (auto-fallback to WebGL2 if unavailable)' : 'Switched to WebGL2 backend')
   }
 
   function handleOpenCompare(cellId) {

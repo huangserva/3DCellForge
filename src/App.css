@@ -6805,8 +6805,8 @@ input:focus-visible + i {
 /* Blender Bridge & MCP Panel */
 .blender-mcp-panel {
   width: 348px;
-  top: 146px;
-  max-height: calc(100% - 240px);
+  top: 174px;
+  max-height: calc(100% - 268px);
 }
 
 .blender-mcp-panel .floating-panel-body {

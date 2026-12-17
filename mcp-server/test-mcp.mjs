@@ -76,24 +76,66 @@ test('MCP list_demo_assets returns built-in GLB and 3DGS assets', async () => {
   assert.ok(payload.assets.some((a) => a.format === '3dgs'))
 })
 
-test('MCP run_local_preprocess generates real alpha cutout and depth map offline', async () => {
+test('MCP run_local_preprocess generates real alpha cutout and depth map offline and honors sensitivity scale (M5)', async () => {
   const dispatcher = createMcpDispatcher({ repoRoot: REPO_ROOT })
-  const sampleDataUrl = await createSyntheticSamplePngDataUrl()
-  const res = await dispatcher.handleMessage({
+  // Build synthetic image with white background (248), soft mid-gray halo (205), and bold red core (210,85,60)
+  const width = 48
+  const height = 48
+  const buf = Buffer.alloc(width * height * 4)
+  for (let y = 0; y < height; y += 1) {
+    for (let x = 0; x < width; x += 1) {
+      const o = (y * width + x) * 4
+      const dist = Math.hypot(x - 24, y - 24)
+      if (dist < 8) {
+        buf[o] = 210; buf[o + 1] = 60; buf[o + 2] = 50; buf[o + 3] = 255
+      } else if (dist < 16) {
+        buf[o] = 195; buf[o + 1] = 200; buf[o + 2] = 208; buf[o + 3] = 255
+      } else {
+        buf[o] = 248; buf[o + 1] = 250; buf[o + 2] = 252; buf[o + 3] = 255
+      }
+    }
+  }
+  const png = await sharp(buf, { raw: { width, height, channels: 4 } }).png().toBuffer()
+  const sampleDataUrl = `data:image/png;base64,${png.toString('base64')}`
+
+  const lowSens = await dispatcher.handleMessage({
     jsonrpc: '2.0',
     id: 4,
     method: 'tools/call',
     params: {
       name: 'run_local_preprocess',
-      arguments: { imageDataUrl: sampleDataUrl, sensitivity: 42, depthMode: 'heatmap' },
+      arguments: { imageDataUrl: sampleDataUrl, sensitivity: 0.14, feather: 1, depthMode: 'heatmap' },
     },
   })
-  assert.equal(res.result.isError, false)
-  const out = res.result.structuredContent
-  assert.equal(out.ok, true)
-  assert.ok(out.foregroundRatio > 0.1 && out.foregroundRatio < 0.6)
-  assert.ok(out.cutoutDataUrl.startsWith('data:image/png;base64,'))
-  assert.ok(out.depthDataUrl.startsWith('data:image/png;base64,'))
+  const highSens = await dispatcher.handleMessage({
+    jsonrpc: '2.0',
+    id: 5,
+    method: 'tools/call',
+    params: {
+      name: 'run_local_preprocess',
+      arguments: { imageDataUrl: sampleDataUrl, sensitivity: 0.68, feather: 1, depthMode: 'heatmap' },
+    },
+  })
+
+  assert.equal(lowSens.result.isError, false)
+  assert.equal(highSens.result.isError, false)
+  const lowOut = lowSens.result.structuredContent
+  const highOut = highSens.result.structuredContent
+  assert.equal(lowOut.ok, true)
+  assert.ok(lowOut.foregroundRatio > highOut.foregroundRatio, `Expected lower sensitivity (${lowOut.foregroundRatio}) to keep more foreground than high sensitivity (${highOut.foregroundRatio})`)
+  assert.ok(highOut.foregroundRatio > 0.04, 'Core foreground must survive high sensitivity')
+  assert.ok(lowOut.cutoutDataUrl.startsWith('data:image/png;base64,'))
+  assert.ok(lowOut.depthDataUrl.startsWith('data:image/png;base64,'))
+
+  // Also verify percentage shorthand (e.g. 34 -> 0.34) still preserves foreground cleanly
+  const pctRes = await dispatcher.handleMessage({
+    jsonrpc: '2.0',
+    id: 6,
+    method: 'tools/call',
+    params: { name: 'run_local_preprocess', arguments: { imageDataUrl: await createSyntheticSamplePngDataUrl(), sensitivity: 34, feather: 2 } },
+  })
+  assert.equal(pctRes.result.isError, false)
+  assert.ok(pctRes.result.structuredContent.foregroundRatio > 0.1)
 })
 
 test('MCP get_engine_status, submit_3d_job, check_3d_job, send_to_blender honor mocks & block SSRF/traversal', async () => {
@@ -234,4 +276,54 @@ test('MCP stdio child process responds cleanly to framed initialize + tools/list
   assert.equal(responses[0].result.protocolVersion, MCP_PROTOCOL_VERSION)
   assert.equal(responses[1].id, 102)
   assert.equal(responses[1].result.tools.length, 6)
+})
+
+test('MCP stdio enforces hard buffer/Content-Length limit (M5) & supports Content-Type-first headers (L5)', async () => {
+  // 1. Multi-header frame with Content-Type before Content-Length (L5)
+  const childMulti = spawn(process.execPath, [path.join(__dirname, 'index.mjs')], {
+    cwd: REPO_ROOT,
+    stdio: ['pipe', 'pipe', 'pipe'],
+  })
+  const multiBody = JSON.stringify({ jsonrpc: '2.0', id: 201, method: 'ping', params: {} })
+  const multiReply = await new Promise((resolve, reject) => {
+    const timer = setTimeout(() => reject(new Error('Multi-header timeout')), 4000)
+    let out = ''
+    childMulti.stdout.on('data', (chunk) => {
+      out += chunk.toString('utf8')
+      const idx = out.indexOf('\r\n\r\n')
+      if (idx !== -1 && out.includes('"id":201')) {
+        clearTimeout(timer)
+        resolve(JSON.parse(out.slice(idx + 4)))
+      }
+    })
+    childMulti.stdin.write(
+      `Content-Type: application/vscode-jsonrpc; charset=utf-8\r\nContent-Length: ${Buffer.byteLength(multiBody, 'utf8')}\r\n\r\n${multiBody}`,
+    )
+  })
+  childMulti.kill()
+  assert.equal(multiReply.id, 201)
+  assert.deepEqual(multiReply.result, {})
+
+  // 2. Oversized Content-Length rejected cleanly with JSON-RPC -32600 (M5)
+  const childLimit = spawn(process.execPath, [path.join(__dirname, 'index.mjs')], {
+    cwd: REPO_ROOT,
+    env: { ...process.env, MCP_MAX_MESSAGE_BYTES: '1024' },
+    stdio: ['pipe', 'pipe', 'pipe'],
+  })
+  const oversizeReply = await new Promise((resolve, reject) => {
+    const timer = setTimeout(() => reject(new Error('Oversize timeout')), 4000)
+    let out = ''
+    childLimit.stdout.on('data', (chunk) => {
+      out += chunk.toString('utf8')
+      const idx = out.indexOf('\r\n\r\n')
+      if (idx !== -1 && out.includes('-32600')) {
+        clearTimeout(timer)
+        resolve(JSON.parse(out.slice(idx + 4)))
+      }
+    })
+    childLimit.stdin.write('Content-Length: 9999999\r\n\r\n{}')
+  })
+  childLimit.kill()
+  assert.equal(oversizeReply.error.code, -32600)
+  assert.match(oversizeReply.error.message, /exceeds maximum/i)
 })

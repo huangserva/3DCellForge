@@ -71,7 +71,42 @@ class TestBlenderBridgeSecurity(unittest.TestCase):
                 pending = svc.poll_pending(authorization_header=f"Bearer {token}")
                 self.assertEqual(len(pending), 2)
                 self.assertEqual(len(svc.poll_pending(authorization_header=f"Bearer {token}")), 0)
+
+                # L1: Reject non-object JSON payload (array) cleanly with 400 BlenderBridgeError
+                arr_raw = b"[]"
+                with self.assertRaises(BlenderBridgeError) as arr_err:
+                    svc.stage_import(arr_raw, authorization_header=f"Bearer {token}")
+                self.assertEqual(arr_err.exception.status_code, 400)
             finally:
+                svc.cleanup()
+
+    def test_l1_malformed_content_length_returns_json_400(self):
+        import socket
+        import threading
+        from bridge_server import create_server
+
+        with tempfile.TemporaryDirectory(prefix="3dcf_bld_http_") as tmp:
+            httpd, svc = create_server(
+                BlenderBridgeConfig(host="127.0.0.1", port=0, token="tok", staging_dir=tmp)
+            )
+            port = httpd.server_address[1]
+            t = threading.Thread(target=httpd.serve_forever, daemon=True)
+            t.start()
+            try:
+                with socket.create_connection(("127.0.0.1", port), timeout=3) as sock:
+                    sock.sendall(b"POST /v1/import HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Length: abc\r\nConnection: close\r\n\r\n")
+                    chunks = []
+                    while True:
+                        part = sock.recv(4096)
+                        if not part:
+                            break
+                        chunks.append(part)
+                    resp = b"".join(chunks).decode("utf-8", errors="replace")
+                self.assertIn("400", resp.splitlines()[0])
+                self.assertIn("invalid_content_length", resp)
+            finally:
+                httpd.shutdown()
+                httpd.server_close()
                 svc.cleanup()
 
 

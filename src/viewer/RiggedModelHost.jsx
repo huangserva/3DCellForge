@@ -1,7 +1,13 @@
 import { useEffect, useRef } from 'react'
 import { useFrame } from '@react-three/fiber'
 import * as THREE from 'three'
-import { AUTO_RIG_CLIP_PRESETS, buildAutoRiggedAsset, exportRiggedObjectAsGlb } from '../lib/autoRigEngine.js'
+import {
+  applyActionPlaybackSettings,
+  AUTO_RIG_CLIP_PRESETS,
+  buildAutoRiggedAsset,
+  cloneNativeRiggedScene,
+  exportRiggedObjectAsGlb,
+} from '../lib/autoRigEngine.js'
 import { orientationToRadians } from '../lib/orientationQa.js'
 import { advanceScanShaderTime, createProceduralClayMatcapTexture, createShaderModeMaterial, createWireOverlayMaterial } from './shaderModes.js'
 
@@ -20,9 +26,9 @@ function disposeSkeletonHelper(helper) {
 }
 
 /**
- * Hosts a rigged + animated Three.js asset (either native GLB skeletal animations or
- * procedurally auto-rigged 9-bone SkinnedMesh) with AnimationMixer playback, SkeletonHelper,
- * shader mode support, and strict paired GPU resource disposal.
+ * Hosts a rigged + animated Three.js asset (either native GLB skeletal animations via SkeletonUtils.clone
+ * with isolated cloned materials, or procedurally auto-rigged 9-bone SkinnedMesh) with AnimationMixer playback,
+ * SkeletonHelper, shader mode support, clean GLB export (no debug markers/overlays), and strict disposal.
  */
 export function RiggedModelHost({
   sourceScene,
@@ -46,12 +52,17 @@ export function RiggedModelHost({
   const activeActionRef = useRef(null)
   const lastUiReportRef = useRef(0)
   const callbacksRef = useRef({ onRigReady, onTimeUpdate, language })
+  const playbackRef = useRef({ playing, loop, speed })
 
   useEffect(() => {
     callbacksRef.current = { onRigReady, onTimeUpdate, language }
   }, [language, onRigReady, onTimeUpdate])
 
-  // Paired build + dispose of rigged SkinnedMesh, Skeleton, and AnimationMixer
+  useEffect(() => {
+    playbackRef.current = { playing, loop, speed }
+  }, [loop, playing, speed])
+
+  // Paired build + dispose of rigged SkinnedMesh, Skeleton, and AnimationMixer (M1: deep-cloned materials only)
   useEffect(() => {
     const host = hostGroupRef.current
     if (!host || !sourceScene) return undefined
@@ -59,34 +70,36 @@ export function RiggedModelHost({
     const hasNative = Array.isArray(nativeAnimations) && nativeAnimations.length > 0
     let rootObject = null
     let clips = []
-    let boneCount = 0
+    let boneCount
     let cleanupRig = null
 
-    // Clone & normalize source scene into centered unit-scale frame matching AssetStage (3.25)
-    const normalized = sourceScene.clone(true)
-    const box = new THREE.Box3().setFromObject(normalized)
-    const center = box.getCenter(new THREE.Vector3())
-    const size = box.getSize(new THREE.Vector3())
-    const longest = Math.max(size.x, size.y, size.z) || 1
-    const scale = 3.25 / longest
-    normalized.position.copy(center).multiplyScalar(-scale)
-    normalized.scale.setScalar(scale)
-    normalized.updateMatrixWorld(true)
-
     if (hasNative) {
-      rootObject = normalized
+      // SkeletonUtils.clone rebinds SkinnedMeshes to cloned Bones and clones materials so sourceScene is never mutated/disposed
+      const nativeCloned = cloneNativeRiggedScene(sourceScene)
+      const box = new THREE.Box3().setFromObject(nativeCloned.rootObject)
+      const center = box.getCenter(new THREE.Vector3())
+      const size = box.getSize(new THREE.Vector3())
+      const longest = Math.max(size.x, size.y, size.z) || 1
+      const scale = 3.25 / longest
+      nativeCloned.rootObject.position.copy(center).multiplyScalar(-scale)
+      nativeCloned.rootObject.scale.setScalar(scale)
+      nativeCloned.rootObject.updateMatrixWorld(true)
+
+      rootObject = nativeCloned.rootObject
       clips = nativeAnimations
-      rootObject.traverse((node) => {
-        if (node.isBone) boneCount += 1
-      })
-      cleanupRig = () => {
-        rootObject.traverse((node) => {
-          if (!node.isMesh) return
-          if (Array.isArray(node.material)) node.material.forEach((m) => m?.dispose?.())
-          else node.material?.dispose?.()
-        })
-      }
+      boneCount = nativeCloned.boneCount
+      cleanupRig = nativeCloned.dispose
     } else {
+      const normalized = sourceScene.clone(true)
+      const box = new THREE.Box3().setFromObject(normalized)
+      const center = box.getCenter(new THREE.Vector3())
+      const size = box.getSize(new THREE.Vector3())
+      const longest = Math.max(size.x, size.y, size.z) || 1
+      const scale = 3.25 / longest
+      normalized.position.copy(center).multiplyScalar(-scale)
+      normalized.scale.setScalar(scale)
+      normalized.updateMatrixWorld(true)
+
       const built = buildAutoRiggedAsset(normalized)
       rootObject = built.rigRoot
       clips = built.clips
@@ -94,9 +107,9 @@ export function RiggedModelHost({
       cleanupRig = built.dispose
     }
 
-    // Store original materials so shader modes can swap and restore cleanly without leaking
+    // Store original materials so shader modes & clean GLB export can swap and restore cleanly without leaking
     rootObject.traverse((node) => {
-      if (node.isMesh && node.material) {
+      if (node.isMesh && !node.userData?.__isJointMarker && !node.userData?.__isWireOverlay && node.material) {
         node.userData.__origRigMaterial = node.material
       }
     })
@@ -188,7 +201,7 @@ export function RiggedModelHost({
     }
   }, [showSkeleton, sourceScene, nativeAnimations])
 
-  // Apply shader enhancement mode cleanly on top of rigged meshes & dispose on change
+  // Apply shader enhancement mode cleanly on top of rigged meshes (skipping debug joint markers & wire overlays - M2)
   useEffect(() => {
     const bundle = rigBundleRef.current
     if (!bundle?.rootObject) return undefined
@@ -201,7 +214,7 @@ export function RiggedModelHost({
 
     if (overrideMat) {
       bundle.rootObject.traverse((node) => {
-        if (!node.isMesh || node.userData.__isWireOverlay) return
+        if (!node.isMesh || node.userData.__isWireOverlay || node.userData.__isJointMarker) return
         node.material = overrideMat
         if (wireMat && node.geometry) {
           const overlay = node.isSkinnedMesh
@@ -221,7 +234,7 @@ export function RiggedModelHost({
     return () => {
       wireOverlays.forEach((ov) => ov.parent?.remove(ov))
       bundle.rootObject.traverse((node) => {
-        if (node.isMesh && node.userData.__origRigMaterial) {
+        if (node.isMesh && !node.userData.__isWireOverlay && !node.userData.__isJointMarker && node.userData.__origRigMaterial) {
           node.material = node.userData.__origRigMaterial
         }
       })
@@ -231,7 +244,7 @@ export function RiggedModelHost({
     }
   }, [shaderMode, sourceScene, nativeAnimations])
 
-  // Switch active AnimationClip & loop/speed settings cleanly
+  // Switch active AnimationClip ONLY when clip/model changes (M3: never resets on pause/speed/loop)
   useEffect(() => {
     const mixer = mixerRef.current
     const bundle = rigBundleRef.current
@@ -240,18 +253,25 @@ export function RiggedModelHost({
     const clip = bundle.clips.find((c) => c.name === activeClipId) || bundle.clips[0]
     const action = mixer.clipAction(clip)
     action.reset()
-    action.setLoop(loop ? THREE.LoopRepeat : THREE.LoopOnce, loop ? Infinity : 1)
-    action.clampWhenFinished = !loop
-    action.timeScale = speed
     action.play()
-    action.paused = !playing
+    applyActionPlaybackSettings(action, playbackRef.current)
     activeActionRef.current = action
     mixer.update(0)
 
     return () => {
       action.stop()
+      if (activeActionRef.current === action) {
+        activeActionRef.current = null
+      }
     }
-  }, [activeClipId, loop, playing, speed, sourceScene, nativeAnimations])
+  }, [activeClipId, sourceScene, nativeAnimations])
+
+  // Update play/pause, loop, and speed IN-PLACE without resetting timeline position (M3)
+  useEffect(() => {
+    const action = activeActionRef.current
+    if (!action) return
+    applyActionPlaybackSettings(action, { playing, loop, speed })
+  }, [playing, loop, speed])
 
   // Seek timeline on scrubber drag
   useEffect(() => {

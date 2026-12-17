@@ -14,6 +14,7 @@ import plantCellRender from '../assets/cell-plant-render.png'
 import { AssetStage } from './AssetStage.jsx'
 import { PostFx } from './PostFx.jsx'
 import { RendererHost } from './RendererHost.jsx'
+import { requiresWebGl2ForShaderMode } from './shaderModes.js'
 import { StudioEnvironments } from './StudioEnvironments.jsx'
 import { evaluatePresentationMotion, getEnvironmentPreset } from './viewerPresets.js'
 
@@ -1198,6 +1199,13 @@ export function CellScene({
   const envConfig = getEnvironmentPreset(environmentPreset)
   const isSplatAsset = isSplatUrl(generatedModelUrl)
   const hasAnySplat = isSplatAsset || Boolean(hybridSplatUrl)
+  const requiresGlslWebGl2 = !presentationMode && requiresWebGl2ForShaderMode(shaderMode)
+  const requiresWebGl2 = hasAnySplat || requiresGlslWebGl2
+  const requiresWebGl2Reason = hasAnySplat
+    ? 'Spark.js 3DGS requires WebGL2'
+    : requiresGlslWebGl2
+    ? 'GLSL shader mode requires WebGL2'
+    : ''
   const effectivePostFx = postFxEnabled && !hasAnySplat && actualRendererBackend !== 'webgpu'
 
   function handleRendererStatus(status) {
@@ -1220,7 +1228,8 @@ export function CellScene({
       camera={{ position: DEFAULT_CELL_CAMERA_POSITION, fov: 35 }}
       renderQuality={renderQuality}
       rendererBackend={rendererBackend}
-      requiresWebGl2={hasAnySplat}
+      requiresWebGl2={requiresWebGl2}
+      requiresWebGl2Reason={requiresWebGl2Reason}
       postFxEnabled={effectivePostFx}
       presentationMode={presentationMode}
       backgroundColor={envConfig.background}

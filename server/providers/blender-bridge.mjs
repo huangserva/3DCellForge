@@ -1,12 +1,14 @@
 import crypto from 'node:crypto'
 import { existsSync } from 'node:fs'
-import { readFile, realpath } from 'node:fs/promises'
+import { readFile, realpath, stat } from 'node:fs/promises'
 import path from 'node:path'
 import {
   BLENDER_BRIDGE_TOKEN,
   BLENDER_BRIDGE_URL,
   LOCAL_MODEL_DIR,
 } from '../config.mjs'
+
+const MAX_BLENDER_ASSET_BYTES = 180 * 1024 * 1024
 
 const FORBIDDEN_OVERRIDE_KEYS = [
   'bridgeUrl',
@@ -116,16 +118,25 @@ export async function resolveSafeLocalAssetPath(modelUrl, options = {}) {
     throw Object.assign(new Error(`Local 3D asset not found: ${decoded}`), { status: 404 })
   }
 
-  // Resolve symlinks to ensure real file stays within rootDir
+  // Resolve symlinks to ensure real file stays within rootDir and verify regular file + size cap (L2)
   const [realRoot, realFile] = await Promise.all([realpath(rootDir), realpath(candidate)])
   if (!realFile.startsWith(`${realRoot}${path.sep}`)) {
     throw Object.assign(new Error('Symlink escape outside allowed asset directory is blocked.'), { status: 403 })
+  }
+
+  const fileStat = await stat(realFile)
+  if (!fileStat.isFile()) {
+    throw Object.assign(new Error('Target 3D asset path must be a regular file.'), { status: 400 })
+  }
+  if (fileStat.size > MAX_BLENDER_ASSET_BYTES) {
+    throw Object.assign(new Error('Target 3D asset exceeds 180 MiB Blender bridge limit.'), { status: 413 })
   }
 
   return {
     filePath: realFile,
     fileName: path.basename(realFile),
     extension: ext,
+    size: fileStat.size,
   }
 }
 
@@ -218,11 +229,25 @@ export async function sendLocalAssetToBlender(payload = {}, options = {}) {
   const bodyBuffer = Buffer.from(bodyJson, 'utf8')
   const headers = buildSignedBridgeHeaders(bodyBuffer, token)
 
-  const response = await fetchImpl(`${baseUrl}/v1/import`, {
-    method: 'POST',
-    headers,
-    body: bodyBuffer,
-  })
+  const controller = new AbortController()
+  const timeoutMs = Math.max(500, Number(options.timeoutMs) || 15_000)
+  const timer = setTimeout(() => controller.abort(), timeoutMs)
+  let response
+  try {
+    response = await fetchImpl(`${baseUrl}/v1/import`, {
+      method: 'POST',
+      headers,
+      body: bodyBuffer,
+      signal: controller.signal,
+    })
+  } catch (err) {
+    if (err?.name === 'AbortError') {
+      throw Object.assign(new Error('Blender bridge import request timed out.'), { status: 504 })
+    }
+    throw err
+  } finally {
+    clearTimeout(timer)
+  }
   const data = await response.json().catch(() => ({}))
   if (!response.ok || !data.ok) {
     throw Object.assign(

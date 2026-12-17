@@ -53,7 +53,12 @@ def create_server(config: Optional[BlenderBridgeConfig] = None) -> tuple[Threadi
                 if self.path != "/v1/import":
                     self._send_json(404, {"error": "Not found"})
                     return
-                content_len = int(self.headers.get("Content-Length") or "0")
+                raw_len = self.headers.get("Content-Length") or "0"
+                try:
+                    content_len = int(raw_len)
+                except ValueError:
+                    self._send_json(400, {"code": "invalid_content_length", "message": "Content-Length must be an integer."})
+                    return
                 if content_len <= 0 or content_len > int(MAX_IMPORT_BYTES * 1.45):
                     self._send_json(413, {"code": "body_too_large", "message": "Invalid Content-Length."})
                     return

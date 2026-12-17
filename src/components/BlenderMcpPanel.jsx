@@ -28,7 +28,7 @@ args = ["<PATH_TO_3DCELLFORGE>/mcp-server/index.mjs"]
 env = { STUDIO_API_BASE = "http://127.0.0.1:8787" }`,
 }
 
-const BRIDGE_START_CMD = 'BLENDER_BRIDGE_TOKEN=dev-secret python3 blender-bridge/bridge_server.py'
+const BRIDGE_START_CMD = 'BLENDER_BRIDGE_TOKEN=3dcellforge-local-dev-token python3 blender-bridge/bridge_server.py'
 
 export function BlenderMcpPanel({
   open = false,

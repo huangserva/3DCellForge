@@ -1,4 +1,5 @@
 import * as THREE from 'three'
+import * as SkeletonUtils from 'three/examples/jsm/utils/SkeletonUtils.js'
 
 export const AUTO_RIG_CLIP_PRESETS = [
   { id: 'idle', label: 'Idle Breathing', zhLabel: '待机呼吸', duration: 2.4 },
@@ -332,29 +333,126 @@ export function buildAutoRiggedAsset(sourceObject) {
 }
 
 /**
- * Exports a rigged + animated Three.js Group to a real binary GLB file containing skeleton & animations.
+ * Clones a native rigged GLB scene using SkeletonUtils.clone (re-binding SkinnedMeshes to cloned Bones)
+ * and deep-clones every Mesh material so cleanup NEVER disposes useGLTF's shared cached materials (M1).
  */
-export async function exportRiggedObjectAsGlb(rigRoot, clips = [], fileName = 'auto-rigged-asset.glb') {
+export function cloneNativeRiggedScene(sourceScene) {
+  const cloned = SkeletonUtils.clone(sourceScene)
+  const ownedMaterials = []
+  let boneCount = 0
+
+  const cloneMat = (srcMat) => {
+    const m = srcMat?.clone ? srcMat.clone() : new THREE.MeshStandardMaterial({ color: '#d8e3e8', roughness: 0.45 })
+    m.side = THREE.DoubleSide
+    m.needsUpdate = true
+    ownedMaterials.push(m)
+    return m
+  }
+
+  cloned.traverse((node) => {
+    if (node.isBone) boneCount += 1
+    if (!node.isMesh || !node.material) return
+    node.material = Array.isArray(node.material) ? node.material.map(cloneMat) : cloneMat(node.material)
+  })
+
+  const dispose = () => {
+    ownedMaterials.forEach((m) => m?.dispose?.())
+  }
+
+  return { rootObject: cloned, boneCount, ownedMaterials, dispose }
+}
+
+/**
+ * Updates an active AnimationAction's playback settings (pause, speed, loop) in-place
+ * WITHOUT resetting action.time back to 0 (M3).
+ */
+export function applyActionPlaybackSettings(action, { playing = true, loop = true, speed = 1 } = {}) {
+  if (!action) return
+  action.setLoop(loop ? THREE.LoopRepeat : THREE.LoopOnce, loop ? Infinity : 1)
+  action.clampWhenFinished = !loop
+  action.timeScale = Number.isFinite(Number(speed)) ? Number(speed) : 1
+  action.paused = !playing
+}
+
+/**
+ * Temporarily strips debug joint markers, wireframe overlays, and SkeletonHelpers and restores
+ * original PBR materials before GLTFExporter runs; call restore() in finally (M2).
+ */
+export function prepareCleanExportState(rootObject) {
+  const detached = []
+  const swappedMaterials = []
+
+  if (!rootObject) {
+    return { restore: () => {} }
+  }
+
+  const toDetach = []
+  rootObject.traverse((node) => {
+    if (node === rootObject) return
+    if (node.userData?.__isJointMarker || node.userData?.__isWireOverlay || node.isSkeletonHelper) {
+      toDetach.push(node)
+    }
+  })
+
+  for (const node of toDetach) {
+    if (node.parent) {
+      detached.push({ node, parent: node.parent })
+      node.parent.remove(node)
+    }
+  }
+
+  rootObject.traverse((node) => {
+    if (!node.isMesh) return
+    const originalMat = node.userData?.__origRigMaterial || node.userData?.__baseMaterial
+    if (originalMat && node.material !== originalMat) {
+      swappedMaterials.push({ node, prevMaterial: node.material })
+      node.material = originalMat
+    }
+  })
+
+  const restore = () => {
+    for (const { node, prevMaterial } of swappedMaterials) {
+      node.material = prevMaterial
+    }
+    for (const { node, parent } of detached) {
+      parent.add(node)
+    }
+  }
+
+  return { restore, detachedCount: detached.length, restoredMaterialCount: swappedMaterials.length }
+}
+
+/**
+ * Exports a rigged + animated Three.js Group to a real binary GLB file containing skeleton & animations.
+ * Automatically strips debug joint markers, wireframe overlays, and non-PBR ShaderMaterials (M2).
+ */
+export async function exportRiggedObjectAsGlb(rigRoot, clips = [], fileName = 'auto-rigged-asset.glb', { skipDownload = false } = {}) {
   if (!rigRoot) throw new Error('No rigged 3D object available for export.')
   const { GLTFExporter } = await import('three/examples/jsm/exporters/GLTFExporter.js')
   const exporter = new GLTFExporter()
+  const { restore } = prepareCleanExportState(rigRoot)
 
-  const arrayBuffer = await new Promise((resolve, reject) => {
-    exporter.parse(
-      rigRoot,
-      (result) => {
-        if (result instanceof ArrayBuffer) {
-          resolve(result)
-        } else {
-          resolve(new TextEncoder().encode(JSON.stringify(result)).buffer)
-        }
-      },
-      (err) => reject(err instanceof Error ? err : new Error('GLTFExporter failed.')),
-      { binary: true, animations: clips },
-    )
-  })
+  let arrayBuffer
+  try {
+    arrayBuffer = await new Promise((resolve, reject) => {
+      exporter.parse(
+        rigRoot,
+        (result) => {
+          if (result instanceof ArrayBuffer) {
+            resolve(result)
+          } else {
+            resolve(new TextEncoder().encode(JSON.stringify(result)).buffer)
+          }
+        },
+        (err) => reject(err instanceof Error ? err : new Error('GLTFExporter failed.')),
+        { binary: true, animations: clips },
+      )
+    })
+  } finally {
+    restore()
+  }
 
-  if (typeof document !== 'undefined') {
+  if (!skipDownload && typeof document !== 'undefined') {
     const blob = new Blob([arrayBuffer], { type: 'model/gltf-binary' })
     const url = URL.createObjectURL(blob)
     const link = document.createElement('a')
@@ -364,5 +462,5 @@ export async function exportRiggedObjectAsGlb(rigRoot, clips = [], fileName = 'a
     window.setTimeout(() => URL.revokeObjectURL(url), 1000)
   }
 
-  return { bytes: arrayBuffer.byteLength, clipCount: clips.length }
+  return { bytes: arrayBuffer.byteLength, clipCount: clips.length, buffer: arrayBuffer }
 }

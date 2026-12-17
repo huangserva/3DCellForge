@@ -10,9 +10,18 @@ export const SHADER_MODE_OPTIONS = [
 ]
 
 export const SHADER_MODE_IDS = new Set(SHADER_MODE_OPTIONS.map((item) => item.id))
+export const GLSL_SHADER_MODES = new Set(['fresnel', 'triplanar', 'scan'])
 
 export function normalizeShaderMode(mode) {
   return SHADER_MODE_IDS.has(mode) ? mode : 'pbr'
+}
+
+/**
+ * Three.js WebGPURenderer (0.184) does not support raw GLSL ShaderMaterial.
+ * Returns true for shader modes that require automatic WebGL2 fallback (M4).
+ */
+export function requiresWebGl2ForShaderMode(mode) {
+  return GLSL_SHADER_MODES.has(normalizeShaderMode(mode))
 }
 
 /**

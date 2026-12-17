@@ -1,14 +1,18 @@
 import assert from 'node:assert/strict'
 import crypto from 'node:crypto'
-import { readFileSync } from 'node:fs'
+import { mkdtempSync, mkdirSync, readFileSync, rmSync } from 'node:fs'
+import os from 'node:os'
 import path from 'node:path'
 import test from 'node:test'
 import * as THREE from 'three'
 import {
+  applyActionPlaybackSettings,
   AUTO_RIG_CLIP_PRESETS,
   buildAutoRiggedAsset,
+  cloneNativeRiggedScene,
   computeBoneSkinWeights,
   createAutoRigSkeleton,
+  exportRiggedObjectAsGlb,
 } from '../src/lib/autoRigEngine.js'
 import {
   computeBackgroundMask,
@@ -18,6 +22,7 @@ import {
 import {
   createShaderModeMaterial,
   createWireOverlayMaterial,
+  requiresWebGl2ForShaderMode,
   SHADER_MODE_OPTIONS,
 } from '../src/viewer/shaderModes.js'
 import { resolveRendererPlan } from '../src/viewer/viewerPresets.js'
@@ -253,4 +258,214 @@ test('Phase 4 Module D: blender-bridge enforces SSRF block, loopback host, safe 
   assert.equal(result.ok, true)
   assert.equal(result.itemId, 'bld-abc123')
   assert.ok(sentRequests[1].headers['X-Bridge-Signature'].startsWith('sha256='))
+})
+
+// ---------------------------------------------------------------------------
+// Phase 4 R1 Review Regressions (M1, M2, M3, M4, L2, L3, L4)
+// ---------------------------------------------------------------------------
+test('Phase 4 R1 M1: cloneNativeRiggedScene deep-clones materials & rebinds SkinnedMesh without disposing source', () => {
+  const srcGroup = new THREE.Group()
+  const box = new THREE.Box3(new THREE.Vector3(-0.5, -1, -0.5), new THREE.Vector3(0.5, 1, 0.5))
+  const { rootBone, bones, skeleton } = createAutoRigSkeleton(box)
+  srcGroup.add(rootBone)
+  srcGroup.updateMatrixWorld(true)
+
+  const geo = new THREE.BoxGeometry(0.8, 1.6, 0.8, 2, 4, 2)
+  const bonePositions = bones.map((b) => new THREE.Vector3().setFromMatrixPosition(b.matrixWorld))
+  const { skinIndexAttr, skinWeightAttr } = computeBoneSkinWeights(geo.attributes.position, bonePositions)
+  geo.setAttribute('skinIndex', skinIndexAttr)
+  geo.setAttribute('skinWeight', skinWeightAttr)
+
+  const srcMaterial = new THREE.MeshStandardMaterial({ color: '#44aa88' })
+  let srcDisposed = false
+  const origDispose = srcMaterial.dispose.bind(srcMaterial)
+  srcMaterial.dispose = () => {
+    srcDisposed = true
+    origDispose()
+  }
+
+  const srcSkinned = new THREE.SkinnedMesh(geo, srcMaterial)
+  srcSkinned.bind(skeleton)
+  srcGroup.add(srcSkinned)
+
+  const cloned = cloneNativeRiggedScene(srcGroup)
+  assert.equal(cloned.boneCount, 9)
+
+  let clonedSkinned = null
+  cloned.rootObject.traverse((node) => {
+    if (node.isSkinnedMesh) clonedSkinned = node
+  })
+  assert.ok(clonedSkinned, 'Cloned scene must retain SkinnedMesh')
+  assert.notEqual(clonedSkinned.material, srcMaterial, 'Cloned material must NOT share reference with source GLTF cache')
+  assert.notEqual(clonedSkinned.skeleton.bones[0], bones[0], 'Cloned SkinnedMesh must rebind to cloned bones')
+
+  cloned.dispose()
+  assert.equal(srcDisposed, false, 'Disposing RiggedModelHost must NEVER dispose cached source material (UAF prevention)')
+
+  skeleton.dispose()
+  geo.dispose()
+  origDispose()
+})
+
+test('Phase 4 R1 M2: exportRiggedObjectAsGlb strips 9 joint markers, wire overlays & non-PBR shader, then restores scene', async () => {
+  const scene = new THREE.Group()
+  const geo = new THREE.BoxGeometry(1, 2, 0.6, 2, 4, 2)
+  const mat = new THREE.MeshStandardMaterial({ color: '#88cc99' })
+  scene.add(new THREE.Mesh(geo, mat))
+
+  const rigged = buildAutoRiggedAsset(scene)
+  const origMat = rigged.skinnedMeshes[0].material
+  rigged.skinnedMeshes[0].userData.__origRigMaterial = origMat
+
+  // Attach 9 debug cyan joint spheres to bones + 1 wire overlay + Fresnel ShaderMaterial override
+  const markerGeo = new THREE.SphereGeometry(0.06, 8, 8)
+  const markerMat = new THREE.MeshBasicMaterial({ color: '#00f0ff' })
+  rigged.bones.forEach((bone) => {
+    const marker = new THREE.Mesh(markerGeo, markerMat)
+    marker.userData.__isJointMarker = true
+    bone.add(marker)
+  })
+  const wireMat = createWireOverlayMaterial()
+  const wireOverlay = new THREE.Mesh(rigged.skinnedMeshes[0].geometry, wireMat)
+  wireOverlay.userData.__isWireOverlay = true
+  rigged.rigRoot.add(wireOverlay)
+  const fresnelMat = createShaderModeMaterial('fresnel')
+  rigged.skinnedMeshes[0].material = fresnelMat
+
+  const prevFileReader = globalThis.FileReader
+  globalThis.FileReader = class NodeFileReader {
+    readAsArrayBuffer(blob) {
+      blob.arrayBuffer().then((buf) => {
+        this.result = buf
+        this.onloadend?.()
+      })
+    }
+  }
+  let exported
+  try {
+    exported = await exportRiggedObjectAsGlb(rigged.rigRoot, rigged.clips, 'clean-rig.glb', { skipDownload: true })
+  } finally {
+    globalThis.FileReader = prevFileReader
+  }
+  assert.ok(exported.bytes > 100)
+  // Parse GLB JSON chunk (bytes 20 .. 20+jsonLen) to verify clean export graph
+  const view = new DataView(exported.buffer)
+  const jsonLen = view.getUint32(12, true)
+  const gltfJson = JSON.parse(new TextDecoder().decode(new Uint8Array(exported.buffer, 20, jsonLen)))
+  assert.equal(gltfJson.meshes.length, 1, 'Exported GLB must contain ONLY the 1 clean SkinnedMesh (0 joint markers, 0 wire overlays)')
+  assert.equal(gltfJson.skins.length, 1, 'Exported GLB must keep its skin')
+  assert.equal(gltfJson.animations.length, 4, 'Exported GLB must keep all 4 animation clips')
+
+  // Verify live scene was completely restored after export
+  let liveMarkers = 0
+  let liveOverlays = 0
+  rigged.rigRoot.traverse((node) => {
+    if (node.userData?.__isJointMarker) liveMarkers += 1
+    if (node.userData?.__isWireOverlay) liveOverlays += 1
+  })
+  assert.equal(liveMarkers, 9, 'Live scene must keep all 9 joint markers after export')
+  assert.equal(liveOverlays, 1, 'Live scene must keep wire overlay after export')
+  assert.equal(rigged.skinnedMeshes[0].material, fresnelMat, 'Live scene must restore active shader mode after export')
+
+  fresnelMat.dispose()
+  wireMat.dispose()
+  markerGeo.dispose()
+  markerMat.dispose()
+  rigged.dispose()
+  geo.dispose()
+  mat.dispose()
+})
+
+test('Phase 4 R1 M3: pausing, changing speed, or toggling loop preserves AnimationAction timeline position', () => {
+  const scene = new THREE.Group()
+  const geo = new THREE.BoxGeometry(1, 2, 0.5)
+  const mat = new THREE.MeshStandardMaterial()
+  scene.add(new THREE.Mesh(geo, mat))
+
+  const rigged = buildAutoRiggedAsset(scene)
+  const mixer = new THREE.AnimationMixer(rigged.rigRoot)
+  const action = mixer.clipAction(rigged.clips[0])
+  action.play()
+  mixer.update(0.85)
+  assert.ok(Math.abs(action.time - 0.85) < 1e-4)
+
+  // Pause, change speed, toggle loop -> action.time MUST stay at 0.85s
+  applyActionPlaybackSettings(action, { playing: false, loop: true, speed: 1 })
+  assert.equal(action.paused, true)
+  assert.ok(Math.abs(action.time - 0.85) < 1e-4, 'Pausing must not reset timeline to 0')
+
+  applyActionPlaybackSettings(action, { playing: true, loop: false, speed: 2 })
+  assert.equal(action.paused, false)
+  assert.equal(action.timeScale, 2)
+  assert.equal(action.clampWhenFinished, true)
+  assert.ok(Math.abs(action.time - 0.85) < 1e-4, 'Speed/loop change must not reset timeline to 0')
+
+  // Source check on RiggedModelHost.jsx confirming clip switch effect excludes playing/loop/speed
+  const hostSrc = readFileSync(path.resolve('src/viewer/RiggedModelHost.jsx'), 'utf8')
+  assert.ok(
+    hostSrc.includes('}, [activeClipId, sourceScene, nativeAnimations])'),
+    'Clip switch effect must depend ONLY on [activeClipId, sourceScene, nativeAnimations]',
+  )
+
+  mixer.stopAllAction()
+  mixer.uncacheRoot(rigged.rigRoot)
+  rigged.dispose()
+  geo.dispose()
+  mat.dispose()
+})
+
+test('Phase 4 R1 M4: WebGPU automatically falls back to WebGL2 for GLSL ShaderMaterial modes (Fresnel/Triplanar/Scan)', () => {
+  for (const glslMode of ['fresnel', 'triplanar', 'scan']) {
+    assert.equal(requiresWebGl2ForShaderMode(glslMode), true)
+    const plan = resolveRendererPlan({
+      requestedBackend: 'webgpu',
+      webGpuAvailable: true,
+      requiresWebGl2: requiresWebGl2ForShaderMode(glslMode),
+      requiresWebGl2Reason: 'GLSL shader mode requires WebGL2',
+    })
+    assert.equal(plan.effectiveBackend, 'webgl2', `${glslMode} must fall back to WebGL2 on WebGPU`)
+    assert.equal(plan.fallback, true)
+    assert.match(plan.reason, /GLSL/i)
+  }
+
+  for (const compatMode of ['pbr', 'clay', 'wireOverlay']) {
+    assert.equal(requiresWebGl2ForShaderMode(compatMode), false)
+    const plan = resolveRendererPlan({
+      requestedBackend: 'webgpu',
+      webGpuAvailable: true,
+      requiresWebGl2: requiresWebGl2ForShaderMode(compatMode),
+    })
+    assert.equal(plan.effectiveBackend, 'webgpu', `${compatMode} stays WebGPU when adapter is ready`)
+    assert.equal(plan.fallback, false)
+  }
+})
+
+test('Phase 4 R1 L2/L3/L4: rejects directory .glb, decouples shader rebuild from clippingPlane, and keeps setSettings updater pure', async () => {
+  // L2: directory named dir.glb must be rejected with HTTP 400 (not EISDIR 500)
+  const tmpDir = mkdtempSync(path.join(os.tmpdir(), '3dcf-l2-test-'))
+  try {
+    mkdirSync(path.join(tmpDir, 'fake-dir.glb'))
+    await assert.rejects(
+      () => resolveSafeLocalAssetPath('/generated-models/fake-dir.glb', { publicDir: tmpDir }),
+      (err) => err.status === 400,
+    )
+  } finally {
+    rmSync(tmpDir, { recursive: true, force: true })
+  }
+
+  // L3: AssetStage shader creation effect must NOT depend on clippingPlane
+  const stageSrc = readFileSync(path.resolve('src/viewer/AssetStage.jsx'), 'utf8')
+  assert.ok(
+    stageSrc.includes('}, [object, rigConfig?.enabled, shaderMode, viewMode])'),
+    'Shader material creation effect must exclude clippingPlane so slider drags do not rebuild Clay Matcap / GLSL',
+  )
+
+  // L4: handleToggleRendererBackend must not invoke setToast inside setSettings updater
+  const appSrc = readFileSync(path.resolve('src/App.jsx'), 'utf8')
+  const toggleBlock = appSrc.match(/function handleToggleRendererBackend\(\)\s*\{[\s\S]*?\n {2}\}/)
+  assert.ok(toggleBlock)
+  assert.ok(
+    toggleBlock[0].includes('setSettings((current) => ({ ...current, rendererBackend: next }))'),
+    'setSettings updater must remain pure without nested setToast side effects',
+  )
 })

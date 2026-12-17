@@ -69,6 +69,7 @@ export function RendererHost({
   renderQuality = 'balanced',
   rendererBackend = 'webgl2',
   requiresWebGl2 = false,
+  requiresWebGl2Reason = '',
   postFxEnabled = true,
   presentationMode = false,
   backgroundColor = '#f5efdf',
@@ -102,6 +103,7 @@ export function RendererHost({
   const plan = resolveRendererPlan({
     requestedBackend: rendererBackend,
     requiresWebGl2,
+    requiresWebGl2Reason,
     webGpuAvailable: webGpuReady,
   })
   const effectiveReason = plan.fallback

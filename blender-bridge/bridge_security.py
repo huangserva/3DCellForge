@@ -212,6 +212,8 @@ class BlenderStagingService:
             payload = json.loads(raw_body.decode("utf-8"))
         except Exception as exc:
             raise BlenderBridgeError(400, "invalid_json", f"Invalid JSON body: {exc}") from exc
+        if not isinstance(payload, dict):
+            raise BlenderBridgeError(400, "invalid_json", "JSON body must be an object.")
 
         safe_name = validate_and_sanitize_filename(payload.get("file_name", ""))
         ext = Path(safe_name).suffix.lower()
