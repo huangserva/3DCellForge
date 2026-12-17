@@ -13,7 +13,7 @@ export const MCP_SERVER_INFO = {
 }
 
 const LOOPBACK_HOSTS = new Set(['127.0.0.1', 'localhost', '::1', '[::1]'])
-const ALLOWED_PROVIDERS = new Set(['rodin', 'tripo', 'fal', 'hunyuan', 'local-trellis2', 'local-sharp'])
+const ALLOWED_PROVIDERS = new Set(['rodin', 'tripo', 'fal', 'meshy', 'hunyuan', 'local-trellis2', 'local-sharp'])
 export const MAX_IMAGE_DATA_URL_BYTES = 28 * 1024 * 1024
 const FORBIDDEN_OVERRIDE_KEYS = new Set([
   'baseUrl',
@@ -58,7 +58,7 @@ export const MCP_TOOLS = [
   },
   {
     name: 'submit_3d_job',
-    description: 'Submit an image-to-3D generation job to 3DCellForge (supports rodin, tripo, fal, hunyuan, local-trellis2, local-sharp).',
+    description: 'Submit an image-to-3D generation job to 3DCellForge (supports rodin, tripo, fal, meshy, hunyuan, local-trellis2, local-sharp).',
     inputSchema: {
       type: 'object',
       required: ['provider', 'imageDataUrl'],
