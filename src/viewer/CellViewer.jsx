@@ -7,6 +7,7 @@ import { getModelCellId } from '../domain/cellCatalog.js'
 import { exportObjectAsGlb } from '../lib/downloads.js'
 import { buildLayeredPngVisual, createImageReliefGeometry } from '../lib/imagePipeline.js'
 import { pickSpherePoint, seeded } from '../lib/math.js'
+import { isSplatUrl } from '../lib/splatUtils.js'
 import { canUseWebGL } from '../lib/webgl.js'
 import { apiUrl } from '../services/modelApi.js'
 import plantCellRender from '../assets/cell-plant-render.png'
@@ -1158,6 +1159,7 @@ export function CellScene({
   modelCellId,
   referenceImageUrl,
   generatedModelUrl,
+  hybridSplatUrl = '',
   selectedOrganelle,
   crossSection,
   autoRotate,
@@ -1190,6 +1192,9 @@ export function CellScene({
   const presentationRoot = useRef(null)
   const exportRoot = useRef(null)
   const envConfig = getEnvironmentPreset(environmentPreset)
+  const isSplatAsset = isSplatUrl(generatedModelUrl)
+  const hasAnySplat = isSplatAsset || Boolean(hybridSplatUrl)
+  const effectivePostFx = postFxEnabled && !hasAnySplat
 
   if (!canUseWebGL()) return null
 
@@ -1204,7 +1209,7 @@ export function CellScene({
       camera={{ position: DEFAULT_CELL_CAMERA_POSITION, fov: 35 }}
       renderQuality={renderQuality}
       rendererBackend={rendererBackend}
-      postFxEnabled={postFxEnabled}
+      postFxEnabled={effectivePostFx}
       presentationMode={presentationMode}
       backgroundColor={envConfig.background}
       fallback={<CellFallback selectedCell={selectedCell} modelCellId={modelCellId} referenceImageUrl={referenceImageUrl} selectedOrganelle={selectedOrganelle} onSelectOrganelle={onSelectOrganelle} />}
@@ -1217,8 +1222,12 @@ export function CellScene({
         <AssetStage
           exportRootRef={exportRoot}
           exportName={`${selectedCell}-model-export-root`}
-          generatedModelUrl={generatedModelUrl}
-          resolvedModelUrl={generatedModelUrl ? apiUrl(generatedModelUrl) : ''}
+          generatedModelUrl={isSplatAsset ? '' : generatedModelUrl}
+          resolvedModelUrl={generatedModelUrl && !isSplatAsset ? apiUrl(generatedModelUrl) : ''}
+          splatUrl={isSplatAsset ? generatedModelUrl : ''}
+          resolvedSplatUrl={isSplatAsset ? apiUrl(generatedModelUrl) : ''}
+          hybridSplatUrl={hybridSplatUrl}
+          resolvedHybridSplatUrl={hybridSplatUrl ? apiUrl(hybridSplatUrl) : ''}
           proofMode={proofMode}
           viewMode={viewMode}
           clippingConfig={clippingConfig}
@@ -1241,7 +1250,7 @@ export function CellScene({
       </group>
       <SceneExportBridge exportRoot={exportRoot} onExporterReady={onExporterReady} />
       <PostFx
-        enabled={postFxEnabled}
+        enabled={effectivePostFx}
         renderQuality={renderQuality}
         rendererBackend={rendererBackend}
         resetKey={`${selectedCell}-${generatedModelUrl}`}

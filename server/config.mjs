@@ -39,6 +39,11 @@ export const OPENAI_VISION_MODEL = VISION_MODEL
 export const GLB_OPTIMIZE_ENABLED = String(process.env.GLB_OPTIMIZE_ENABLED ?? 'true').toLowerCase() !== 'false'
 export const GLB_MAX_TEXTURE_SIZE = Number(process.env.GLB_MAX_TEXTURE_SIZE || 2048)
 
+export const LOCAL_GPU_BRIDGE_URL = process.env.LOCAL_GPU_BRIDGE_URL || 'http://127.0.0.1:8090'
+export const LOCAL_GPU_ALLOWED_HOSTS = process.env.LOCAL_GPU_ALLOWED_HOSTS || ''
+export const LOCAL_GPU_BRIDGE_TOKEN = process.env.LOCAL_GPU_BRIDGE_TOKEN || ''
+export const LOCAL_GPU_TIMEOUT_MS = Number(process.env.LOCAL_GPU_TIMEOUT_MS || 240_000)
+
 export const LOCAL_MODEL_DIR = path.resolve(process.env.LOCAL_MODEL_DIR || '.generated-models')
 export const LOG_DIR = path.resolve(process.env.LOG_DIR || '.logs')
 export const LOG_FILE = path.resolve(LOG_DIR, process.env.LOG_FILE || '3d-model-studio-api.log')

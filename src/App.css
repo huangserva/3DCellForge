@@ -6280,3 +6280,134 @@ input:focus-visible + i {
 @keyframes studio-spin {
   to { transform: rotate(360deg); }
 }
+
+/* =========================================================================
+   Phase 3: Local 4090 Free GPU Engine Banner & Spark.js 3DGS Pills
+   ========================================================================= */
+.generation-mode-pills button.local-free-pill {
+  border-color: rgba(16, 185, 129, 0.35);
+  background: rgba(236, 253, 245, 0.9);
+  color: #065f46;
+}
+
+.generation-mode-pills button.local-free-pill.active {
+  border-color: #059669;
+  background: #059669;
+  color: #ffffff;
+}
+
+.local-gpu-banner {
+  margin: 0 10px 8px;
+  padding: 8px 10px;
+  border-radius: 10px;
+  border: 1px solid rgba(15, 23, 42, 0.1);
+  background: rgba(248, 250, 252, 0.92);
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.local-gpu-banner.online {
+  border-color: rgba(16, 185, 129, 0.32);
+  background: rgba(236, 253, 245, 0.85);
+}
+
+.local-gpu-banner.offline {
+  border-color: rgba(245, 158, 11, 0.35);
+  background: rgba(255, 251, 235, 0.92);
+}
+
+.local-gpu-head {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.local-gpu-title {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 11px;
+  color: #0f172a;
+}
+
+.local-gpu-pill {
+  margin-left: auto;
+  padding: 2px 7px;
+  border-radius: 999px;
+  font-size: 10px;
+  font-weight: 700;
+}
+
+.local-gpu-pill.online {
+  background: #d1fae5;
+  color: #047857;
+}
+
+.local-gpu-pill.offline {
+  background: #fef3c7;
+  color: #92400e;
+}
+
+.local-gpu-icon-btn {
+  border: 1px solid rgba(15, 23, 42, 0.12);
+  background: #ffffff;
+  color: #475569;
+  border-radius: 6px;
+  width: 22px;
+  height: 22px;
+  display: grid;
+  place-items: center;
+  cursor: pointer;
+}
+
+.local-gpu-meta {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  font-size: 10px;
+  color: #334155;
+}
+
+.local-gpu-meta em {
+  margin-left: auto;
+  font-style: normal;
+  font-weight: 700;
+  color: #047857;
+}
+
+.local-gpu-offline-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+}
+
+.local-gpu-offline-row code {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  padding: 3px 6px;
+  border-radius: 6px;
+  background: rgba(15, 23, 42, 0.06);
+  color: #334155;
+  font-size: 10px;
+}
+
+.local-gpu-copy-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 3px 7px;
+  border-radius: 6px;
+  border: 1px solid rgba(180, 83, 9, 0.25);
+  background: #ffffff;
+  color: #92400e;
+  font-size: 10px;
+  font-weight: 600;
+  cursor: pointer;
+  white-space: nowrap;
+}

@@ -6,6 +6,9 @@ import { importLocalModel, proxyModel, serveLocalModel } from './server/model-st
 import { deletePersistedTask, listPersistedTasks, upsertPersistedTask } from './server/task-store.mjs'
 import { createFalTask, getFalHealth, getFalTask } from './server/providers/fal.mjs'
 import { createHunyuanTask, getHunyuanHealth, getHunyuanTask } from './server/providers/hunyuan.mjs'
+import { probeLocalGpuHealth } from './server/providers/local-gpu-common.mjs'
+import { createLocalSharpTask, getLocalSharpHealth, getLocalSharpTask } from './server/providers/local-sharp.mjs'
+import { createLocalTrellis2Task, getLocalTrellis2Health, getLocalTrellis2Task } from './server/providers/local-trellis2.mjs'
 import { createRodinTask, getRodinHealth, getRodinTask } from './server/providers/rodin.mjs'
 import { createTripoSegmentTask, createTripoTask, getTripoHealth, getTripoTask } from './server/providers/tripo.mjs'
 import { analyzeAssetImage, getVisionHealth, inspectFourViewQa } from './server/providers/vision.mjs'
@@ -46,10 +49,20 @@ const server = http.createServer(async (request, response) => {
           hunyuan: getHunyuanHealth(),
           fal: getFalHealth(),
           vision: getVisionHealth(),
+          'local-trellis2': getLocalTrellis2Health(),
+          'local-sharp': getLocalSharpHealth(),
         },
       }
       sendJson(response, 200, payload)
       await logEvent('info', 'http.response', { requestId, path: url.pathname, status: 200, durationMs: Date.now() - startedAt })
+      return
+    }
+
+    if (request.method === 'GET' && url.pathname === '/api/local-gpu/health') {
+      assertLocalDiagnosticsRequest(request)
+      const health = await probeLocalGpuHealth()
+      sendJson(response, 200, health)
+      await logEvent('info', 'local_gpu.health', { requestId, online: health.online, busy: health.busy, durationMs: Date.now() - startedAt })
       return
     }
 
@@ -157,6 +170,9 @@ const server = http.createServer(async (request, response) => {
     if (request.method === 'POST' && url.pathname === '/api/3d/generate') {
       const payload = await readJsonBody(request)
       const provider = payload.provider || DEFAULT_GENERATION_PROVIDER
+      if (provider === 'local-trellis2' || provider === 'local-sharp') {
+        assertLocalDiagnosticsRequest(request)
+      }
       await logEvent('info', 'generation.create.start', {
         requestId,
         provider,
@@ -166,6 +182,8 @@ const server = http.createServer(async (request, response) => {
       await upsertPersistedTask({
         taskId: task.taskId,
         provider,
+        assetFormat: task.assetFormat || 'glb',
+        splatCount: task.splatCount || 0,
         cellId: payload.cellId || '',
         cellName: payload.cellName || payload.fileName || '',
         modelId: task.modelId || payload.modelId || '',
@@ -229,6 +247,7 @@ const server = http.createServer(async (request, response) => {
       await upsertPersistedTask({
         taskId: model.taskId,
         provider: 'local',
+        assetFormat: model.assetFormat || 'glb',
         cellName: model.fileName,
         status: 'success',
         progress: 100,
@@ -308,6 +327,8 @@ server.listen(API_PORT, API_HOST, () => {
 })
 
 function createGenerationTask(provider, payload) {
+  if (provider === 'local-trellis2') return createLocalTrellis2Task(payload)
+  if (provider === 'local-sharp') return createLocalSharpTask(payload)
   if (provider === 'hunyuan') return createHunyuanTask(payload)
   if (provider === 'fal') return createFalTask(payload)
   if (provider === 'tripo') return createTripoTask(payload)
@@ -315,6 +336,8 @@ function createGenerationTask(provider, payload) {
 }
 
 function getGenerationTask(provider, taskId) {
+  if (provider === 'local-trellis2') return getLocalTrellis2Task(taskId)
+  if (provider === 'local-sharp') return getLocalSharpTask(taskId)
   if (provider === 'hunyuan') return getHunyuanTask(taskId)
   if (provider === 'fal') return getFalTask(taskId)
   if (provider === 'tripo') return getTripoTask(taskId)

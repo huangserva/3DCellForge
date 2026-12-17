@@ -6,8 +6,10 @@ import * as THREE from 'three'
 import { Columns2, Layers3, MoveHorizontal, RotateCcw, Sparkles, X } from 'lucide-react'
 import { t } from '../i18n/messages.js'
 import { extractSceneMetrics, formatBytes, formatNumber, getKnownModelFileBytes } from '../lib/modelQuality.js'
+import { formatSplatCount, isSplatUrl } from '../lib/splatUtils.js'
 import { apiUrl, getProviderLabel } from '../services/modelApi.js'
 import { RendererHost } from './RendererHost.jsx'
+import { GaussianSplatModel, SparkRendererHost } from './SplatAsset.jsx'
 import { StudioEnvironments } from './StudioEnvironments.jsx'
 import { getEnvironmentPreset } from './viewerPresets.js'
 
@@ -274,6 +276,10 @@ function ArenaDualRenderer({
 
   const leftUrl = leftAsset?.generation?.modelUrl || ''
   const rightUrl = rightAsset?.generation?.modelUrl || ''
+  const leftIsSplat = isSplatUrl(leftUrl)
+  const rightIsSplat = isSplatUrl(rightUrl)
+  const handleLeftSplatMetrics = useCallback((_key, metrics) => onLeftMetrics?.(metrics), [onLeftMetrics])
+  const handleRightSplatMetrics = useCallback((_key, metrics) => onRightMetrics?.(metrics), [onRightMetrics])
 
   return (
     <>
@@ -290,13 +296,25 @@ function ArenaDualRenderer({
       {createPortal(
         <>
           <StudioEnvironments preset={environmentPreset} resolution={128} />
-          <Suspense fallback={null}>
-            {leftUrl ? (
-              <ArenaGlbAsset modelUrl={apiUrl(leftUrl)} sourceUrl={leftUrl} wireframe={wireframe} onMetrics={onLeftMetrics} />
-            ) : (
-              <ArenaStarterFallback accent={leftAsset?.accent} wireframe={wireframe} onMetrics={onLeftMetrics} />
-            )}
-          </Suspense>
+          {leftIsSplat ? (
+            <>
+              <SparkRendererHost />
+              <GaussianSplatModel
+                url={apiUrl(leftUrl)}
+                sourceUrl={leftUrl}
+                targetSpan={3.05}
+                onMetrics={handleLeftSplatMetrics}
+              />
+            </>
+          ) : (
+            <Suspense fallback={null}>
+              {leftUrl ? (
+                <ArenaGlbAsset modelUrl={apiUrl(leftUrl)} sourceUrl={leftUrl} wireframe={wireframe} onMetrics={onLeftMetrics} />
+              ) : (
+                <ArenaStarterFallback accent={leftAsset?.accent} wireframe={wireframe} onMetrics={onLeftMetrics} />
+              )}
+            </Suspense>
+          )}
         </>,
         leftScene,
       )}
@@ -304,13 +322,25 @@ function ArenaDualRenderer({
       {createPortal(
         <>
           <StudioEnvironments preset={environmentPreset} resolution={128} />
-          <Suspense fallback={null}>
-            {rightUrl ? (
-              <ArenaGlbAsset modelUrl={apiUrl(rightUrl)} sourceUrl={rightUrl} wireframe={wireframe} onMetrics={onRightMetrics} />
-            ) : (
-              <ArenaStarterFallback accent={rightAsset?.accent} wireframe={wireframe} onMetrics={onRightMetrics} />
-            )}
-          </Suspense>
+          {rightIsSplat ? (
+            <>
+              <SparkRendererHost />
+              <GaussianSplatModel
+                url={apiUrl(rightUrl)}
+                sourceUrl={rightUrl}
+                targetSpan={3.05}
+                onMetrics={handleRightSplatMetrics}
+              />
+            </>
+          ) : (
+            <Suspense fallback={null}>
+              {rightUrl ? (
+                <ArenaGlbAsset modelUrl={apiUrl(rightUrl)} sourceUrl={rightUrl} wireframe={wireframe} onMetrics={onRightMetrics} />
+              ) : (
+                <ArenaStarterFallback accent={rightAsset?.accent} wireframe={wireframe} onMetrics={onRightMetrics} />
+              )}
+            </Suspense>
+          )}
         </>,
         rightScene,
       )}
@@ -379,6 +409,8 @@ export function ArenaCompareStage({
     event.currentTarget.releasePointerCapture?.(event.pointerId)
   }
 
+  const leftIsSplat = isSplatUrl(leftAsset?.generation?.modelUrl || '')
+  const rightIsSplat = isSplatUrl(rightAsset?.generation?.modelUrl || '')
   const leftBytes = leftMetrics?.fileBytes || leftAsset?.generation?.fileBytes || 0
   const rightBytes = rightMetrics?.fileBytes || rightAsset?.generation?.fileBytes || 0
   const leftProvider = leftAsset?.custom ? getProviderLabel(leftAsset.generation?.provider) : 'Starter'
@@ -536,11 +568,15 @@ export function ArenaCompareStage({
             <small>{leftProvider}</small>
           </div>
           <div className="spec-metrics">
-            <span><strong>{formatNumber(leftMetrics?.triangleCount || 0)}</strong><small>{t(language, 'statTris')}</small></span>
+            {leftIsSplat ? (
+              <span><strong>{formatSplatCount(leftMetrics?.splatCount || leftAsset?.generation?.splatCount || 0)}</strong><small>{t(language, 'statSplats')}</small></span>
+            ) : (
+              <span><strong>{formatNumber(leftMetrics?.triangleCount || 0)}</strong><small>{t(language, 'statTris')}</small></span>
+            )}
             <span><strong>{leftMetrics?.materialCount || 0}</strong><small>{t(language, 'statMaterials')}</small></span>
             <span><strong>{leftMetrics?.textureCount || 0}</strong><small>{t(language, 'statTextures')}</small></span>
             <span><strong>{formatBytes(leftBytes)}</strong><small>{t(language, 'statFile')}</small></span>
-            <span><strong>{wireframe ? 'X-Ray' : 'PBR'}</strong><small>{t(language, 'statRender')}</small></span>
+            <span><strong>{leftIsSplat ? '3DGS' : wireframe ? 'X-Ray' : 'PBR'}</strong><small>{t(language, 'statRender')}</small></span>
           </div>
         </article>
 
@@ -551,11 +587,15 @@ export function ArenaCompareStage({
             <small>{rightProvider}</small>
           </div>
           <div className="spec-metrics">
-            <span><strong>{formatNumber(rightMetrics?.triangleCount || 0)}</strong><small>{t(language, 'statTris')}</small></span>
+            {rightIsSplat ? (
+              <span><strong>{formatSplatCount(rightMetrics?.splatCount || rightAsset?.generation?.splatCount || 0)}</strong><small>{t(language, 'statSplats')}</small></span>
+            ) : (
+              <span><strong>{formatNumber(rightMetrics?.triangleCount || 0)}</strong><small>{t(language, 'statTris')}</small></span>
+            )}
             <span><strong>{rightMetrics?.materialCount || 0}</strong><small>{t(language, 'statMaterials')}</small></span>
             <span><strong>{rightMetrics?.textureCount || 0}</strong><small>{t(language, 'statTextures')}</small></span>
             <span><strong>{formatBytes(rightBytes)}</strong><small>{t(language, 'statFile')}</small></span>
-            <span><strong>{wireframe ? 'X-Ray' : 'PBR'}</strong><small>{t(language, 'statRender')}</small></span>
+            <span><strong>{rightIsSplat ? '3DGS' : wireframe ? 'X-Ray' : 'PBR'}</strong><small>{t(language, 'statRender')}</small></span>
           </div>
         </article>
       </footer>

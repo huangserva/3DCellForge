@@ -1,5 +1,5 @@
 import { useRef } from 'react'
-import { Box, Image, Upload } from 'lucide-react'
+import { Box, Copy, Cpu, Image, RefreshCw, Upload } from 'lucide-react'
 
 import { GENERATION_MODE_OPTIONS } from '../config/appConfig.js'
 import { MICROSCOPE_IMAGES } from '../domain/cellData.js'
@@ -13,6 +13,8 @@ export function BottomDeck({
   setSelectedMicroscope,
   uploadedImage,
   generationMode,
+  localGpuHealth = null,
+  onRefreshLocalGpu,
   language = 'en',
   onGenerationModeChange,
   compareCell,
@@ -26,12 +28,24 @@ export function BottomDeck({
   const fileInputRef = useRef(null)
   const selected = getCell(selectedCell, customCells)
   const compareTarget = getCell(compareCell, customCells)
-  const uploadAccept = generationMode === 'local' ? '.glb,.gltf,model/gltf-binary,model/gltf+json' : 'image/*,.glb,.gltf,model/gltf-binary,model/gltf+json'
+  const uploadAccept = generationMode === 'local'
+    ? '.glb,.gltf,.splat,.spz,.ply,.ksplat,model/gltf-binary,model/gltf+json'
+    : 'image/*,.glb,.gltf,.splat,.spz,.ply,.ksplat,model/gltf-binary,model/gltf+json'
 
   function handleMicroscopeSelect(item) {
     setSelectedMicroscope(item.label)
     onNotify(item.note)
   }
+
+  function handleCopyStartCmd() {
+    const cmd = localGpuHealth?.startupHint || 'cd gpu-bridge && ./start_bridge.sh'
+    navigator.clipboard?.writeText?.(cmd).catch(() => {})
+    onNotify?.(t(language, 'localGpuCopied'))
+  }
+
+  const gpuOnline = Boolean(localGpuHealth?.online)
+  const freeGb = localGpuHealth?.vramFreeMb ? (localGpuHealth.vramFreeMb / 1024).toFixed(1) : '0.0'
+  const totalGb = localGpuHealth?.vramTotalMb ? (localGpuHealth.vramTotalMb / 1024).toFixed(1) : '0.0'
 
   return (
     <section className="bottom-deck">
@@ -43,22 +57,65 @@ export function BottomDeck({
         <div className="generation-mode-row">
           <span>{t(language, 'provider')}</span>
           <div className="generation-mode-pills">
-            {GENERATION_MODE_OPTIONS.map((mode) => (
-              <button
-                key={mode.id}
-                type="button"
-                className={generationMode === mode.id ? 'active' : ''}
-                onClick={() => {
-                  onGenerationModeChange(mode.id)
-                  onNotify(`${mode.label} mode selected`)
-                }}
-                title={mode.description}
-              >
-                {mode.label}
-              </button>
-            ))}
+            {GENERATION_MODE_OPTIONS.map((mode) => {
+              const displayLabel = language === 'zh' && mode.zhLabel ? mode.zhLabel : mode.label
+              const isLocalFree = mode.id === 'local-trellis2' || mode.id === 'local-sharp'
+              return (
+                <button
+                  key={mode.id}
+                  type="button"
+                  className={`${generationMode === mode.id ? 'active' : ''} ${isLocalFree ? 'local-free-pill' : ''}`.trim()}
+                  onClick={() => {
+                    onGenerationModeChange(mode.id)
+                    onNotify(`${displayLabel} mode selected`)
+                  }}
+                  title={mode.description}
+                >
+                  {displayLabel}
+                </button>
+              )
+            })}
           </div>
         </div>
+
+        <div className={`local-gpu-banner ${gpuOnline ? 'online' : 'offline'}`} aria-label="Local 4090 GPU engine status">
+          <div className="local-gpu-head">
+            <span className="local-gpu-title">
+              <Cpu size={13} />
+              <strong>{t(language, 'localGpuTitle')}</strong>
+            </span>
+            <span className={`local-gpu-pill ${gpuOnline ? 'online' : 'offline'}`}>
+              {gpuOnline
+                ? (localGpuHealth.busy ? t(language, 'localGpuBusy') : t(language, 'localGpuOnline'))
+                : t(language, 'localGpuOffline')}
+            </span>
+            <button
+              type="button"
+              className="local-gpu-icon-btn"
+              onClick={() => onRefreshLocalGpu?.()}
+              title={t(language, 'refresh')}
+              aria-label={t(language, 'refresh')}
+            >
+              <RefreshCw size={11} />
+            </button>
+          </div>
+          {gpuOnline ? (
+            <div className="local-gpu-meta">
+              <span>{localGpuHealth.gpuName}</span>
+              <span>{t(language, 'localGpuVramFree')}: {freeGb}/{totalGb} GB</span>
+              <em>TRELLIS.2 · SHARP</em>
+            </div>
+          ) : (
+            <div className="local-gpu-offline-row">
+              <code>{localGpuHealth?.startupHint || 'cd gpu-bridge && ./start_bridge.sh'}</code>
+              <button type="button" className="local-gpu-copy-btn" onClick={handleCopyStartCmd}>
+                <Copy size={11} />
+                {t(language, 'localGpuCopyCmd')}
+              </button>
+            </div>
+          )}
+        </div>
+
         <div className="micro-grid">
           {MICROSCOPE_IMAGES.map((item) => (
             <button
@@ -83,7 +140,7 @@ export function BottomDeck({
                 {uploadedImage?.url ? <Image size={16} /> : <Box size={16} />}
                 {latestUploadCell.name || uploadedImage?.name || 'Latest Asset'}
               </button>
-              <button type="button" className="add-image upload-new" onClick={() => fileInputRef.current?.click()} title="Upload a new image or GLB">
+              <button type="button" className="add-image upload-new" onClick={() => fileInputRef.current?.click()} title="Upload image, GLB, or 3DGS (.splat/.spz/.ply)">
                 <Upload size={16} />
                 {t(language, 'newUpload')}
               </button>
@@ -95,7 +152,7 @@ export function BottomDeck({
               onClick={() => fileInputRef.current?.click()}
             >
               <Upload size={16} />
-              {t(language, 'addImageGlb')}
+              {t(language, 'addImageGlbSplat')}
             </button>
           )}
           <input

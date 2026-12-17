@@ -16,6 +16,7 @@ import {
 } from '../lib/modelQuality.js'
 import { inferMotionProfile } from '../lib/motionProfiles.js'
 import { DEFAULT_ORIENTATION } from '../lib/orientationQa.js'
+import { formatSplatCount, isSplatUrl } from '../lib/splatUtils.js'
 import { canUseWebGL } from '../lib/webgl.js'
 import { create3dSegmentTask, getProviderLabel, waitFor3dModel } from '../services/modelApi.js'
 import { CellFallback, CellScene, CinematicLayerVisual, ViewerErrorBoundary } from '../viewer/CellViewer.jsx'
@@ -117,6 +118,7 @@ export function CenterStage({
   })
   const [detectedPartsState, setDetectedPartsState] = useState({ cellId: '', parts: [], syntheticSplit: false })
   const [cloudSegmentBusy, setCloudSegmentBusy] = useState(false)
+  const [hybridSplatEnabled, setHybridSplatEnabled] = useState(false)
   const [stageApi, setStageApi] = useState(null)
 
   const activeToolState = modelToolState.cellId === selectedCell
@@ -153,6 +155,7 @@ export function CenterStage({
   const modelCellId = cell.custom ? cell.template : selectedCell
   const referenceImageUrl = cell.custom ? cell.imageUrl || cell.thumbnailUrl || '' : ''
   const generatedModelUrl = getGeneratedModelUrl(cell)
+  const is3dgsAsset = isSplatUrl(generatedModelUrl) || cell.generation?.assetFormat === '3dgs'
   const generation = cell.custom ? cell.generation : null
   const generationProviderLabel = getProviderLabel(generation?.provider)
   const generationFailureTitle = generation?.requestedProvider === 'auto' ? '3D generation failed' : `${generationProviderLabel} generation failed`
@@ -171,6 +174,8 @@ export function CenterStage({
   const generationFailed = cell.custom && !generatedModelUrl && generation?.status === 'failed'
   const stageStatusText = isCinematicCell
     ? `JS image relief · ${effectiveAutoRotate ? 'Auto orbit' : 'Manual orbit'} · ${effectiveStatusMode}`
+    : is3dgsAsset
+    ? `Spark.js 3DGS live splat · ${effectiveAutoRotate || effectiveProofMode ? 'Auto rotate' : 'Manual orbit'}`
     : `${generatedModelUrl ? `${generationProviderLabel} GLB loaded` : generationFailed ? `${generationProviderLabel} failed; source image shown` : referenceImageUrl ? `${generationProviderLabel} ${generation?.status || 'pending'}` : webglAvailable ? 'WebGL live 3D' : 'Fallback image'} · ${effectiveAutoRotate || effectiveProofMode ? 'Auto rotate' : 'Manual orbit'} · ${effectiveStatusMode}`
   const referenceLabel = language === 'zh'
     ? (isCinematicCell ? t(language, 'sourceImageForRelief') : `${generationProviderLabel} ${t(language, 'sourceImageFor3d')}`)
@@ -408,6 +413,7 @@ export function CenterStage({
                   modelCellId={modelCellId}
                   referenceImageUrl={referenceImageUrl}
                   generatedModelUrl={generatedModelUrl}
+                  hybridSplatUrl={!demoMode && hybridSplatEnabled && generatedModelUrl && !is3dgsAsset ? '/generated-models/sharp-crystal-sculpture-gs.splat' : ''}
                   selectedOrganelle={selectedOrganelle}
                   crossSection={effectiveCrossSection}
                   autoRotate={effectiveAutoRotate}
@@ -582,6 +588,20 @@ export function CenterStage({
           <Grid2x2 size={14} />
           {t(language, 'qaButton')}
         </button>
+        {generatedModelUrl && !is3dgsAsset && (
+          <button
+            type="button"
+            className={hybridSplatEnabled ? 'active' : ''}
+            onClick={() => {
+              const next = !hybridSplatEnabled
+              setHybridSplatEnabled(next)
+              onNotify(t(language, next ? 'mix3dgsToastOn' : 'mix3dgsToastOff'))
+            }}
+          >
+            <Layers3 size={14} />
+            {t(language, hybridSplatEnabled ? 'mix3dgsOn' : 'mix3dgsOff')}
+          </button>
+        )}
         <span />
         <button type="button" onClick={() => onOpenVideoExport?.()}>
           <Film size={14} />
@@ -638,10 +658,21 @@ function ModelQualityCard({ quality, language = 'en' }) {
         <span>{localizeVerdict(quality.verdict, language)}</span>
       </div>
       <div className="quality-stats">
-        <span><strong>{quality.hasGlb ? t(language, 'yes') : t(language, 'no')}</strong><small>GLB</small></span>
-        <span><strong>{quality.loadingMetrics ? '...' : formatBytes(quality.fileBytes)}</strong><small>{t(language, 'statFile')}</small></span>
-        <span><strong>{quality.loadingMetrics ? '...' : formatNumber(quality.triangleCount)}</strong><small>{t(language, 'statTris')}</small></span>
-        <span><strong>{quality.loadingMetrics ? '...' : quality.textureCount}</strong><small>{t(language, 'statTextures')}</small></span>
+        {quality.is3dgs ? (
+          <>
+            <span><strong>3DGS</strong><small>SPARK</small></span>
+            <span><strong>{quality.loadingMetrics ? '...' : formatBytes(quality.fileBytes)}</strong><small>{t(language, 'statFile')}</small></span>
+            <span><strong>{quality.loadingMetrics ? '...' : formatSplatCount(quality.splatCount)}</strong><small>{t(language, 'statSplats')}</small></span>
+            <span><strong>WebGL2</strong><small>{t(language, 'statRender')}</small></span>
+          </>
+        ) : (
+          <>
+            <span><strong>{quality.hasGlb ? t(language, 'yes') : t(language, 'no')}</strong><small>GLB</small></span>
+            <span><strong>{quality.loadingMetrics ? '...' : formatBytes(quality.fileBytes)}</strong><small>{t(language, 'statFile')}</small></span>
+            <span><strong>{quality.loadingMetrics ? '...' : formatNumber(quality.triangleCount)}</strong><small>{t(language, 'statTris')}</small></span>
+            <span><strong>{quality.loadingMetrics ? '...' : quality.textureCount}</strong><small>{t(language, 'statTextures')}</small></span>
+          </>
+        )}
       </div>
     </aside>
   )

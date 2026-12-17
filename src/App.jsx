@@ -41,12 +41,14 @@ import {
   create3dGeneration,
   get3dApiHealth,
   get3dServerLogs,
+  getLocalGpuHealth,
   getProviderLabel,
   getProviderPlan,
   list3dTasks,
   uploadLocal3dModel,
   waitFor3dModel,
 } from './services/modelApi.js'
+import { isSplatFileName } from './lib/splatUtils.js'
 import { BottomDeck } from './components/BottomDeck.jsx'
 import { CenterStage } from './components/CenterStage.jsx'
 import { DetailPanel } from './components/DetailPanel.jsx'
@@ -156,11 +158,25 @@ function App() {
   const customCellsRef = useRef(customCells)
   const resumedTaskIdsRef = useRef(new Set())
   const [apiHealth, setApiHealth] = useState(null)
+  const [localGpuHealth, setLocalGpuHealth] = useState(null)
   const [serverLogs, setServerLogs] = useState({ entries: [], file: '', size: 0 })
   const [projects, setProjects] = useState([])
   const [modelLibraryHydrated, setModelLibraryHydrated] = useState(false)
   const allCells = useMemo(() => getAllCells(customCells), [customCells])
   const latestUploadCell = useMemo(() => customCells.find((cell) => cell.custom && !cell.reference), [customCells])
+  const refreshLocalGpuHealth = useCallback(async () => {
+    try {
+      const health = await getLocalGpuHealth()
+      setLocalGpuHealth(health)
+    } catch {
+      setLocalGpuHealth({
+        online: false,
+        configured: true,
+        startupHint: 'cd gpu-bridge && ./start_bridge.sh',
+        checkedAt: new Date().toISOString(),
+      })
+    }
+  }, [])
   const refreshApiHealth = useCallback(async () => {
     try {
       const health = await get3dApiHealth()
@@ -172,7 +188,8 @@ function App() {
         error: error instanceof Error ? error.message : 'API health check failed.',
       })
     }
-  }, [])
+    refreshLocalGpuHealth()
+  }, [refreshLocalGpuHealth])
   const refreshServerLogs = useCallback(async () => {
     try {
       const logs = await get3dServerLogs(100)
@@ -212,6 +229,27 @@ function App() {
     customCellsRef.current = customCells
     persistCustomCells(customCells)
   }, [customCells])
+
+  useEffect(() => {
+    let cancelled = false
+    getLocalGpuHealth()
+      .then((health) => {
+        if (!cancelled) setLocalGpuHealth(health)
+      })
+      .catch(() => {
+        if (!cancelled) {
+          setLocalGpuHealth({
+            online: false,
+            configured: true,
+            startupHint: 'cd gpu-bridge && ./start_bridge.sh',
+            checkedAt: new Date().toISOString(),
+          })
+        }
+      })
+    return () => {
+      cancelled = true
+    }
+  }, [])
 
   useEffect(() => {
     let cancelled = false
@@ -752,13 +790,14 @@ function App() {
     const startedAt = Date.now()
 
     try {
+      const isSplat = isSplatFileName(file.name)
       customCell = createCustomCell(file.name, '', {
         provider: 'local',
         requestedProvider: 'local',
-        type: 'Local 3D Model',
+        type: isSplat ? 'Local 3DGS Splat' : 'Local 3D Model',
         status: 'uploading',
         progress: 0,
-        message: 'Saving model to local cache.',
+        message: isSplat ? 'Saving 3DGS splat to local cache.' : 'Saving model to local cache.',
       })
       historyId = addGenerationHistory({
         cellId: customCell.id,
@@ -767,7 +806,7 @@ function App() {
         requestedProvider: 'local',
         status: 'uploading',
         sourceImageUrl: '',
-        message: 'Importing local GLB/GLTF.',
+        message: isSplat ? 'Importing local 3DGS (.splat/.spz/.ply).' : 'Importing local GLB/GLTF.',
       })
       const nextCustomCells = [customCell, ...customCells].slice(0, MAX_CUSTOM_MODELS)
       persistCustomCells(nextCustomCells)
@@ -780,18 +819,20 @@ function App() {
       setActivePanel('Library')
 
       const localModel = await uploadLocal3dModel(file)
+      const resolvedFormat = localModel.assetFormat || (isSplat ? '3dgs' : 'glb')
       updateCustomCell(customCell.id, (cell) => ({
         generation: {
           ...cell.generation,
           provider: 'local',
           requestedProvider: 'local',
+          assetFormat: resolvedFormat,
           status: 'success',
           progress: 100,
           taskId: localModel.taskId,
           modelUrl: localModel.modelUrl,
           rawModelUrl: '',
           fileBytes: localModel.fileBytes || 0,
-          message: 'Local GLB loaded from disk cache.',
+          message: resolvedFormat === '3dgs' ? 'Local 3DGS splat loaded via Spark.js.' : 'Local GLB loaded from disk cache.',
         },
       }))
       updateGenerationHistory(historyId, {
@@ -801,9 +842,9 @@ function App() {
         modelUrl: localModel.modelUrl,
         finishedAt: new Date().toISOString(),
         durationMs: Date.now() - startedAt,
-        message: 'Local GLB loaded from disk cache.',
+        message: resolvedFormat === '3dgs' ? 'Local 3DGS splat loaded via Spark.js.' : 'Local GLB loaded from disk cache.',
       })
-      setToast(`${customCell.name} local 3D model ready`)
+      setToast(`${customCell.name} ${resolvedFormat === '3dgs' ? '3DGS splat' : 'local 3D model'} ready`)
     } catch (error) {
       console.error(error)
       if (customCell) {
@@ -1374,6 +1415,8 @@ function App() {
               uploadedImage={uploadedImage}
               latestUploadCell={latestUploadCell}
               generationMode={settings.generationMode}
+              localGpuHealth={localGpuHealth}
+              onRefreshLocalGpu={refreshLocalGpuHealth}
               language={settings.language}
               onGenerationModeChange={(generationMode) => setSettings((current) => ({ ...current, generationMode }))}
               onUploadImage={handleUploadImage}

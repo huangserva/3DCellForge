@@ -13,6 +13,7 @@ import {
   EXPLODE_MAX_DISTANCE,
   prepareSceneParts,
 } from '../lib/partSegmentation.js'
+import { GaussianSplatModel, SparkRendererHost } from './SplatAsset.jsx'
 
 function configureGltfLoader(loader) {
   if (typeof loader?.setMeshoptDecoder === 'function') {
@@ -377,6 +378,9 @@ export function AssetStage({
   generatedModelUrl,
   resolvedModelUrl,
   splatUrl = '',
+  resolvedSplatUrl = '',
+  hybridSplatUrl = '',
+  resolvedHybridSplatUrl = '',
   proofMode = false,
   viewMode = 'solid',
   clippingConfig = null,
@@ -406,37 +410,60 @@ export function AssetStage({
     glbObjectRef.current = obj
   }, [])
 
+  const hasAnySplat = Boolean(splatUrl || hybridSplatUrl)
   const shadowColor = environmentPreset === 'gallery' ? '#070605' : '#5e4e3a'
   const shadowOpacity = environmentPreset === 'gallery' ? 0.56 : 0.36
-  const shadowKey = `${exportName}-${generatedModelUrl || 'starter'}-${bakedModelKey}-${environmentPreset}-${Math.round((orientation?.yawDeg || 0) / 90)}`
+  const shadowKey = `${exportName}-${generatedModelUrl || splatUrl || 'starter'}-${bakedModelKey}-${environmentPreset}-${Math.round((orientation?.yawDeg || 0) / 90)}`
 
   return (
     <>
+      {hasAnySplat && <SparkRendererHost />}
       <group ref={exportRootRef} name={exportName}>
-        {splatUrl && splatSlot ? (
-          splatSlot
-        ) : generatedModelUrl ? (
-          <Suspense fallback={null}>
-            <GeneratedGlbModel
-              modelUrl={resolvedModelUrl}
-              sourceModelUrl={generatedModelUrl}
-              proofMode={proofMode}
-              viewMode={viewMode}
-              clippingConfig={clippingConfig}
-              explodeFactor={explodeFactor}
-              spatialSplitEnabled={spatialSplitEnabled}
-              selectedPartId={selectedPartId}
-              hiddenPartIds={hiddenPartIds}
-              isolatedPartId={isolatedPartId}
+        {splatUrl ? (
+          splatSlot || (
+            <GaussianSplatModel
+              url={resolvedSplatUrl || splatUrl}
+              sourceUrl={splatUrl}
               orientation={orientation}
-              onSelect={onSelect}
-              onSelectPart={onSelectPart}
-              onSceneMetrics={onSceneMetrics}
-              onPartsDetected={onPartsDetected}
+              proofMode={proofMode}
+              onMetrics={onSceneMetrics}
               onModelReady={handleModelReady}
-              onObjectReady={handleObjectReady}
             />
-          </Suspense>
+          )
+        ) : generatedModelUrl ? (
+          <>
+            <Suspense fallback={null}>
+              <GeneratedGlbModel
+                modelUrl={resolvedModelUrl}
+                sourceModelUrl={generatedModelUrl}
+                proofMode={proofMode}
+                viewMode={viewMode}
+                clippingConfig={clippingConfig}
+                explodeFactor={explodeFactor}
+                spatialSplitEnabled={spatialSplitEnabled}
+                selectedPartId={selectedPartId}
+                hiddenPartIds={hiddenPartIds}
+                isolatedPartId={isolatedPartId}
+                orientation={orientation}
+                onSelect={onSelect}
+                onSelectPart={onSelectPart}
+                onSceneMetrics={onSceneMetrics}
+                onPartsDetected={onPartsDetected}
+                onModelReady={handleModelReady}
+                onObjectReady={handleObjectReady}
+              />
+            </Suspense>
+            {hybridSplatUrl && (
+              <GaussianSplatModel
+                url={resolvedHybridSplatUrl || hybridSplatUrl}
+                sourceUrl={hybridSplatUrl}
+                orientation={orientation}
+                proofMode={proofMode}
+                targetSpan={2.45}
+                positionOffset={[2.1, 0, -0.35]}
+              />
+            )}
+          </>
         ) : (
           starterFallback
         )}

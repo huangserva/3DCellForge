@@ -32,6 +32,8 @@ export function getProviderPlan(provider) {
 
 export function getProviderLabel(provider) {
   if (provider === 'local') return 'Local'
+  if (provider === 'local-trellis2') return '4090 · TRELLIS.2'
+  if (provider === 'local-sharp') return '4090 · SHARP 3DGS'
   if (provider === 'cinematic') return 'JS Depth'
   if (provider === 'reference') return 'Khronos Reference'
   return GENERATION_PROVIDER_OPTIONS.find((item) => item.id === provider)?.label ?? 'Hyper3D'
@@ -79,9 +81,10 @@ export async function inspectFourViewQa({ fourViewDataUrl, assetName, signal }) 
 }
 
 export async function uploadLocal3dModel(file) {
+  const isSplat = /\.(?:splat|spz|ply|ksplat)$/i.test(file?.name || '')
   const response = await fetch(apiUrl(`/api/3d/local-model?fileName=${encodeURIComponent(file.name)}`), {
     method: 'POST',
-    headers: { 'Content-Type': file.type || 'model/gltf-binary' },
+    headers: { 'Content-Type': file.type || (isSplat ? 'application/octet-stream' : 'model/gltf-binary') },
     body: file,
   })
 
@@ -90,6 +93,11 @@ export async function uploadLocal3dModel(file) {
 
 export async function get3dApiHealth() {
   const response = await fetch(apiUrl('/api/3d/health'))
+  return readApiResponse(response)
+}
+
+export async function getLocalGpuHealth() {
+  const response = await fetch(apiUrl('/api/local-gpu/health'))
   return readApiResponse(response)
 }
 
