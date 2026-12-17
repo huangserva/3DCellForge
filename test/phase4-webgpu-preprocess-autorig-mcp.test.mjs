@@ -14,6 +14,7 @@ import {
   createAutoRigSkeleton,
   exportRiggedObjectAsGlb,
 } from '../src/lib/autoRigEngine.js'
+import { exportObjectAsGlb } from '../src/lib/downloads.js'
 import {
   computeBackgroundMask,
   computeDepthField,
@@ -468,4 +469,95 @@ test('Phase 4 R1 L2/L3/L4: rejects directory .glb, decouples shader rebuild from
     toggleBlock[0].includes('setSettings((current) => ({ ...current, rendererBackend: next }))'),
     'setSettings updater must remain pure without nested setToast side effects',
   )
+})
+
+test('Phase 4 R2 M1-R2 & L1-R2: exportObjectAsGlb handles SkeletonHelper without crash and cloneNativeRiggedScene disposes cloned skeleton', async () => {
+  const stageRoot = new THREE.Group()
+  const srcScene = new THREE.Group()
+  const geo = new THREE.BoxGeometry(1, 2, 0.6, 2, 4, 2)
+  const mat = new THREE.MeshStandardMaterial({ color: '#6ea8fe' })
+  srcScene.add(new THREE.Mesh(geo, mat))
+
+  const rigged = buildAutoRiggedAsset(srcScene)
+  const origRigMat = rigged.skinnedMeshes[0].material
+  rigged.skinnedMeshes[0].userData.__origRigMaterial = origRigMat
+
+  // Attach real SkeletonHelper + 9 joint spheres + wire overlay + Fresnel shader inside stageRoot (exact RiggedModelHost layout)
+  const helper = new THREE.SkeletonHelper(rigged.rigRoot)
+  const markerGeo = new THREE.SphereGeometry(0.06, 8, 8)
+  const markerMat = new THREE.MeshBasicMaterial({ color: '#00f0ff' })
+  rigged.bones.forEach((bone) => {
+    const marker = new THREE.Mesh(markerGeo, markerMat)
+    marker.userData.__isJointMarker = true
+    bone.add(marker)
+  })
+  const wireMat = createWireOverlayMaterial()
+  const wireOverlay = new THREE.Mesh(rigged.skinnedMeshes[0].geometry, wireMat)
+  wireOverlay.userData.__isWireOverlay = true
+  rigged.rigRoot.add(wireOverlay)
+  const fresnelMat = createShaderModeMaterial('fresnel')
+  rigged.skinnedMeshes[0].material = fresnelMat
+
+  stageRoot.add(rigged.rigRoot)
+  stageRoot.add(helper)
+
+  const prevFileReader = globalThis.FileReader
+  globalThis.FileReader = class NodeFileReader {
+    readAsArrayBuffer(blob) {
+      blob.arrayBuffer().then((buf) => {
+        this.result = buf
+        this.onloadend?.()
+      })
+    }
+  }
+  let exportedBlob
+  try {
+    exportedBlob = await exportObjectAsGlb(stageRoot)
+  } finally {
+    globalThis.FileReader = prevFileReader
+  }
+
+  assert.ok(exportedBlob instanceof Blob)
+  const buf = await exportedBlob.arrayBuffer()
+  const view = new DataView(buf)
+  const jsonLen = view.getUint32(12, true)
+  const gltfJson = JSON.parse(new TextDecoder().decode(new Uint8Array(buf, 20, jsonLen)))
+  assert.equal(gltfJson.meshes.length, 1, 'Bottom-bar 3D Export must export ONLY the 1 clean SkinnedMesh (no SkeletonHelper/markers/wire)')
+  assert.equal(gltfJson.skins.length, 1, 'Bottom-bar 3D Export must preserve skin')
+
+  // Verify live viewport still keeps SkeletonHelper, 9 markers, wire overlay, and Fresnel material
+  assert.ok(stageRoot.children.includes(helper), 'SkeletonHelper must remain attached to live stage after export')
+  assert.equal(rigged.skinnedMeshes[0].material, fresnelMat, 'Active Fresnel material must be restored after export')
+
+  // L1-R2: cloneNativeRiggedScene disposes cloned Skeleton without touching source Skeleton
+  let srcSkeletonDisposed = false
+  const origSkelDispose = rigged.skeleton.dispose.bind(rigged.skeleton)
+  rigged.skeleton.dispose = () => {
+    srcSkeletonDisposed = true
+    origSkelDispose()
+  }
+  rigged.skinnedMeshes[0].material = origRigMat
+  stageRoot.remove(helper)
+  const nativeCloned = cloneNativeRiggedScene(rigged.rigRoot)
+  assert.equal(nativeCloned.ownedSkeletons.size, 1)
+  let clonedSkeletonDisposed = false
+  const [clonedSkel] = Array.from(nativeCloned.ownedSkeletons)
+  const origClonedSkelDispose = clonedSkel.dispose.bind(clonedSkel)
+  clonedSkel.dispose = () => {
+    clonedSkeletonDisposed = true
+    origClonedSkelDispose()
+  }
+  nativeCloned.dispose()
+  assert.equal(clonedSkeletonDisposed, true, 'cloneNativeRiggedScene.dispose() must dispose cloned Skeleton')
+  assert.equal(srcSkeletonDisposed, false, 'cloneNativeRiggedScene.dispose() must NOT dispose source Skeleton')
+
+  helper.dispose()
+  fresnelMat.dispose()
+  wireMat.dispose()
+  markerGeo.dispose()
+  markerMat.dispose()
+  rigged.skeleton.dispose = origSkelDispose
+  rigged.dispose()
+  geo.dispose()
+  mat.dispose()
 })

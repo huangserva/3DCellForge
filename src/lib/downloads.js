@@ -1,4 +1,5 @@
 import * as SkeletonUtils from 'three/examples/jsm/utils/SkeletonUtils.js'
+import { prepareCleanExportState } from './autoRigEngine.js'
 
 export function downloadJson(filename, payload) {
   const blob = new Blob([JSON.stringify(payload, null, 2)], { type: 'application/json' })
@@ -30,28 +31,21 @@ export async function exportObjectAsGlb(object) {
     if (node.isSkinnedMesh) hasSkinned = true
   })
 
-  // Temporarily restore original PBR materials before cloning so ShaderMaterials / overlays never pollute export (M2)
-  const swappedLive = []
-  object.traverse((node) => {
-    if (!node.isMesh) return
-    const originalMat = node.userData?.__origRigMaterial || node.userData?.__baseMaterial
-    if (originalMat && node.material !== originalMat) {
-      swappedLive.push({ node, prev: node.material })
-      node.material = originalMat
-    }
-  })
-
-  const exportRoot = hasSkinned ? SkeletonUtils.clone(object) : object.clone(true)
-  for (const { node, prev } of swappedLive) {
-    node.material = prev
+  // Strip SkeletonHelper, debug joint markers, wire overlays & restore PBR materials BEFORE cloning (M1-R2)
+  // so THREE.SkeletonHelper.clone() is never invoked and live scene state is always restored in finally.
+  const { restore } = prepareCleanExportState(object)
+  let exportRoot
+  try {
+    exportRoot = hasSkinned ? SkeletonUtils.clone(object) : object.clone(true)
+  } finally {
+    restore()
   }
 
-  const toRemove = []
   const clonedMaterials = []
+  const clonedSkeletons = new Set()
   exportRoot.traverse((node) => {
-    if (node !== exportRoot && (node.userData?.__isJointMarker || node.userData?.__isWireOverlay || node.isSkeletonHelper)) {
-      toRemove.push(node)
-      return
+    if (node.isSkinnedMesh && node.skeleton) {
+      clonedSkeletons.add(node.skeleton)
     }
     if (!node.isMesh && !node.isLine && !node.isLineSegments) return
 
@@ -69,11 +63,11 @@ export async function exportObjectAsGlb(object) {
       node.material = cloned
     }
   })
-  toRemove.forEach((node) => node.parent?.remove(node))
 
   return new Promise((resolve, reject) => {
     const cleanup = () => {
       clonedMaterials.forEach((m) => m?.dispose?.())
+      clonedSkeletons.forEach((s) => s?.dispose?.())
     }
     const exporter = new GLTFExporter()
     exporter.parse(

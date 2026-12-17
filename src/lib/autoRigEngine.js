@@ -339,6 +339,7 @@ export function buildAutoRiggedAsset(sourceObject) {
 export function cloneNativeRiggedScene(sourceScene) {
   const cloned = SkeletonUtils.clone(sourceScene)
   const ownedMaterials = []
+  const ownedSkeletons = new Set()
   let boneCount = 0
 
   const cloneMat = (srcMat) => {
@@ -351,15 +352,17 @@ export function cloneNativeRiggedScene(sourceScene) {
 
   cloned.traverse((node) => {
     if (node.isBone) boneCount += 1
+    if (node.isSkinnedMesh && node.skeleton) ownedSkeletons.add(node.skeleton)
     if (!node.isMesh || !node.material) return
     node.material = Array.isArray(node.material) ? node.material.map(cloneMat) : cloneMat(node.material)
   })
 
   const dispose = () => {
     ownedMaterials.forEach((m) => m?.dispose?.())
+    ownedSkeletons.forEach((s) => s?.dispose?.())
   }
 
-  return { rootObject: cloned, boneCount, ownedMaterials, dispose }
+  return { rootObject: cloned, boneCount, ownedMaterials, ownedSkeletons, dispose }
 }
 
 /**
